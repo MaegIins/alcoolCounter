@@ -147,6 +147,27 @@ describe('consos', () => {
   })
 })
 
+describe('résumé de soirée', () => {
+  test('consos de la bande ce jour-là (pas les autres jours ni les autres bandes), eau et clopes', async () => {
+    const a = await s.register('Alice')
+    const b = await s.register('Bob')
+    const z = await s.register('Zoé', '123456', { group: false })
+    await s.drink(a.token, '2026-11-02', SHOT, 2)
+    await s.drink(b.token, '2026-11-02', { rating: 8 })
+    await s.drink(b.token, '2026-11-01')
+    await s.drink(z.token, '2026-11-02')
+    await s.call('POST', '/extras', { token: a.token, body: { day: '2026-11-02', kind: 'eau' } })
+    const r = await s.call('GET', '/night?day=2026-11-02', { token: a.token })
+    assert.equal(r.status, 200)
+    assert.equal(r.body.group, 'Test')
+    assert.deepEqual(r.body.logs.map((d) => [d.user_name, d.name, d.units]), [['Alice', 'Shot', 1.3], ['Alice', 'Shot', 1.3], ['Bob', 'Pinte', 2]])
+    assert.equal(r.body.logs[2].rating, 8)
+    assert.deepEqual(r.body.extras, [{ user_id: a.id, eau: 1, clope: 0 }])
+    assert.equal((await s.call('GET', '/night?day=hier', { token: a.token })).status, 400)
+    assert.equal((await s.call('GET', '/night?day=2026-11-02', { token: z.token })).status, 409) // sans bande
+  })
+})
+
 describe('classement', () => {
   test('tri par verres standard, détail par catégorie et nombre de consos', async () => {
     const a = await s.register('Alice')

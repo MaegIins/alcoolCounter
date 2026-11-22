@@ -27,6 +27,7 @@ const ProfilePage = defineAsyncComponent(() => import('./components/ProfilePage.
 const ProductPage = defineAsyncComponent(() => import('./components/ProductPage.vue'))
 const PlacePage = defineAsyncComponent(() => import('./components/PlacePage.vue'))
 const PostPage = defineAsyncComponent(() => import('./components/PostPage.vue'))
+const NightPage = defineAsyncComponent(() => import('./components/NightPage.vue'))
 const NotifsPage = defineAsyncComponent(() => import('./components/NotifsPage.vue'))
 const ChangelogPage = defineAsyncComponent(() => import('./components/ChangelogPage.vue'))
 const SearchSheet = defineAsyncComponent(() => import('./components/SearchSheet.vue'))
@@ -307,6 +308,7 @@ async function logout() {
         <CartePage v-else-if="ui.view === 'carte'" key="carte" :me="me" @saved="bump" @back="go('home')" />
         <NotifsPage v-else-if="ui.view === 'notifs'" key="notifs" :colors="colors" :me="me" />
         <ChangelogPage v-else-if="ui.view === 'nouveautes'" key="nouveautes" />
+        <NightPage v-else-if="ui.view === 'night'" :key="'s' + ui.nightDay + '-' + currentGroup" :day="ui.nightDay" :me="me" :colors="colors" />
         <PostPage v-else-if="ui.view === 'post'" :key="'c' + ui.postId" :post-id="ui.postId" :me="me" :colors="colors" />
         <PlacePage v-else-if="ui.view === 'place'" :key="'l' + ui.placeId" :place-id="ui.placeId" :me="me" :colors="colors" />
         <ProductPage v-else-if="ui.view === 'product'" :key="'p' + ui.productId" :product-id="ui.productId" :me="me" :colors="colors" />

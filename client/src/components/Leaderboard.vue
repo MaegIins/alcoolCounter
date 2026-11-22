@@ -5,6 +5,7 @@ import Avatar from './Avatar.vue'
 import { confetti, toast, vibrate } from '../juice'
 import Icon from './Icon.vue'
 import { titleFor } from '../ranks'
+import { openNight } from '../nav'
 
 const props = defineProps({ day: String, me: Object, colors: Object, refreshKey: Number })
 const emit = defineEmits(['open']) // clic sur quelqu'un : ouvrir sa fiche
@@ -225,6 +226,15 @@ watch([() => range.value.join(), () => props.refreshKey], load, { immediate: tru
         {{ expanded ? 'Réduire' : `Voir les ${hiddenCount} autres` }}
       </button>
     </div>
+
+    <!-- Soirée passée : son résumé (stats, photos) -->
+    <button
+      v-if="period === 'day' && day < today() && drinkers.length"
+      class="btn btn-hi flex w-full items-center justify-center gap-2 py-3 font-bold"
+      @click="openNight(day)"
+    >
+      <Icon name="fa-champagne-glasses" /> Résumé de la soirée
+    </button>
 
     <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
       <span class="flex flex-wrap gap-x-3 gap-y-1">

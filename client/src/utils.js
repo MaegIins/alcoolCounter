@@ -195,22 +195,24 @@ export const sanitizeDigits = (value, max) => {
 const PATHS = { home: '/', feed: '/activite', carte: '/carte', settings: '/reglages', notifs: '/notifs', nouveautes: '/nouveautes' }
 
 /** État → URL */
-export function urlOf({ view, userId, productId, placeId, postId, tab }) {
+export function urlOf({ view, userId, productId, placeId, postId, nightDay, tab }) {
   if (view === 'user') return `/profil/${userId}${tab && tab !== 'profil' ? `?onglet=${tab}` : ''}`
   if (view === 'product') return `/boisson/${productId}`
   if (view === 'place') return `/lieu/${placeId}`
   if (view === 'post') return `/conso/${postId}`
+  if (view === 'night') return `/soiree/${nightDay}`
   return PATHS[view] ?? '/'
 }
 /** URL → état (inconnue = Ma journée) */
 export function parseUrl(pathname, search = '') {
   const tab = new URLSearchParams(search).get('onglet')
   let m
-  const none = { userId: null, productId: null, placeId: null, postId: null, tab: null }
+  const none = { userId: null, productId: null, placeId: null, postId: null, nightDay: null, tab: null }
   if ((m = pathname.match(/^\/profil\/(\d+)\/?$/))) return { ...none, view: 'user', userId: Number(m[1]), tab }
   if ((m = pathname.match(/^\/boisson\/(\d+)\/?$/))) return { ...none, view: 'product', productId: Number(m[1]) }
   if ((m = pathname.match(/^\/lieu\/(\d+)\/?$/))) return { ...none, view: 'place', placeId: Number(m[1]) }
   if ((m = pathname.match(/^\/conso\/(\d+)\/?$/))) return { ...none, view: 'post', postId: Number(m[1]) }
+  if ((m = pathname.match(/^\/soiree\/(\d{4}-\d{2}-\d{2})\/?$/))) return { ...none, view: 'night', nightDay: m[1] }
   const view = Object.keys(PATHS).find((k) => PATHS[k] === pathname.replace(/\/$/, '') || (k === 'home' && pathname === '/')) ?? 'home'
   return { ...none, view }
 }

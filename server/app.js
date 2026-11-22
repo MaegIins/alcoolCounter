@@ -2656,6 +2656,25 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     res.json(rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'number' && k !== 'user_id' ? r3(v) : v]))))
   })
 
+  // Résumé d'une soirée de la bande (/soiree/:day) : toutes les consos des membres ce jour-là (stats et photos
+  // calculées côté client, comme l'accueil), plus l'eau et les clopes de chacun.
+  app.get('/api/night', auth, group, (req, res) => {
+    const { day } = req.query
+    if (!isDay(day)) return bad(res, 'Date invalide')
+    const ids = req.memberIds
+    const marks = ids.map(() => '?').join(',')
+    const logs = db.prepare(`
+      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM drinks d
+      JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.id = d.product_id
+      WHERE d.day = ? AND d.user_id IN (${marks}) ORDER BY d.at, d.id
+    `).all(day, ...ids).map(logOut)
+    const extras = db.prepare(`
+      SELECT user_id, SUM(kind = 'eau') AS eau, SUM(kind = 'clope') AS clope FROM extras
+      WHERE day = ? AND user_id IN (${marks}) GROUP BY user_id
+    `).all(day, ...ids)
+    res.json({ day, group: req.group.name, logs, extras })
+  })
+
   // En prod : sert le front buildé
   // Fichiers du build (assets/) : nom avec empreinte, changé à chaque build → en cache un an, sans revalidation.
   // index.html : toujours revalidé, pour que les clients prennent le nouveau build.

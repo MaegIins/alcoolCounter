@@ -5,6 +5,14 @@ import { reactive } from 'vue'
 
 export const CHANGELOG = [
   {
+    date: '2026-11-22',
+    title: 'Le résumé de la soirée',
+    items: [
+      'Sur une soirée passée, le classement a un bouton « Résumé de la soirée » : les chiffres de la bande, le roi de la soirée, l’heure par heure, ce qu’on a bu, les records et les lieux.',
+      'Et tout en bas, toutes les photos de la soirée.',
+    ],
+  },
+  {
     date: '2026-11-21',
     title: 'Les lendemains de soirée',
     items: [
