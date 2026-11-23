@@ -45,6 +45,8 @@ const KINDS = {
   title: { icon: 'fa-tag', color: 'text-hi', text: '' },
   admin_edit: { icon: 'fa-pen', color: 'text-hi', text: 'a corrigé ta conso' },
   admin_delete: { icon: 'fa-trash', color: 'text-alert', text: 'a supprimé ta conso' },
+  pause_broke: { icon: 'fa-seedling', color: 'text-alert', text: 'a craqué pendant sa pause' },
+  pause_quit: { icon: 'fa-seedling', color: 'text-alert', text: 'a abandonné sa pause' },
 }
 // Demande d'abonnement : accepter (elle devient « te suit ») ou refuser (elle disparaît)
 const answering = ref(null)

@@ -1653,3 +1653,124 @@ describe('éviter et corriger les erreurs de saisie', () => {
     }
   })
 })
+
+describe('pause d’alcool', () => {
+  const stats = (s, who, token) => s.call('GET', `/users/${who.id}/stats`, { token }).then((r) => r.body.user)
+
+  test('démarrer, voir sur le profil, prolonger (pas raccourcir) en gardant le début', async () => {
+    const a = await s.register('Bob')
+    const put = (body) => s.call('PUT', '/me/pause', { token: a.token, body })
+    assert.equal((await put({ from: '2026-11-03', until: '2026-11-02' })).status, 400)
+    assert.equal((await put({ from: '2026-11-03', until: '2028-01-01' })).status, 400)
+    assert.equal((await put({ from: 'hier', until: '2026-11-09' })).status, 400)
+
+    const r = await put({ from: '2026-11-03', until: '2026-11-09' })
+    assert.deepEqual([r.body.user.pause_from, r.body.user.pause_until, r.body.user.pause_private], ['2026-11-03', '2026-11-09', false])
+    const me = (await s.call('GET', '/me', { token: a.token })).body.user
+    assert.deepEqual([me.pause_from, me.pause_until], ['2026-11-03', '2026-11-09'])
+    assert.deepEqual((await stats(s, a, a.token)).pause, { from: '2026-11-03', until: '2026-11-09', private: false })
+
+    s.clock.t += 2 * 864e5
+    const longer = await put({ until: '2026-11-20' })
+    assert.deepEqual([longer.body.user.pause_from, longer.body.user.pause_until], ['2026-11-03', '2026-11-20'])
+    assert.equal((await put({ until: '2026-11-10' })).status, 400) // raccourcir : non
+  })
+
+  test('arrêter : dans le quart d’heure, effacée en silence ; après, abandon annoncé (fil, notif, profil)', async () => {
+    const a = await s.register('Bob')
+    const b = await s.register('Max')
+    await s.call('PUT', `/users/${a.id}/follow`, { token: b.token, body: { follow: true } })
+    const put = (body) => s.call('PUT', '/me/pause', { token: a.token, body })
+    const pauseKinds = async () => (await s.call('GET', '/feed', { token: b.token })).body.items.filter((x) => x.kind?.startsWith('pause_')).map((x) => x.kind)
+
+    await put({ from: '2026-11-03', until: '2026-11-09' })
+    s.clock.t += 5 * 60e3
+    assert.equal((await put({ until: null })).body.quit, undefined)
+    assert.deepEqual(await pauseKinds(), [])
+
+    await put({ from: '2026-11-03', until: '2026-11-09' })
+    s.clock.t += 2 * 864e5
+    assert.deepEqual((await put({ until: null })).body.quit, { n: 3, total: 7 })
+    assert.equal((await s.call('GET', '/me', { token: a.token })).body.user.pause_until, null)
+    assert.deepEqual(await pauseKinds(), ['pause_quit', 'pause_start'])
+    const notif = (await s.call('GET', '/notifications', { token: b.token })).body.items.find((n) => n.kind === 'pause_quit')
+    assert.equal(notif.detail, 'Au jour 3 sur 7')
+    assert.deepEqual((await stats(s, a, b.token)).pause_end, { kind: 'quit', day: '2026-11-05', n: 3, total: 7, private: false })
+    // Pas de réussite (ni de titre) pour une pause abandonnée
+    s.clock.t = Date.parse('2026-11-20T12:00:00+01:00')
+    assert.deepEqual(await pauseKinds(), ['pause_quit', 'pause_start'])
+    assert.ok(!(await s.call('GET', `/users/${a.id}/stats`, { token: a.token })).body.titles.some((t) => t.key === 'moine'))
+  })
+
+  test('craquer : la pause s’arrête, annonce dans le fil, notif aux abonnés ; « Annuler » la fait reprendre', async () => {
+    const a = await s.register('Bob')
+    const b = await s.register('Max')
+    await s.call('PUT', `/users/${a.id}/follow`, { token: b.token, body: { follow: true } })
+    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-01', until: '2026-11-07' } })
+    // Sans alcool, ou bière sans alcool (≤ 1,2 %) : rien ne se passe
+    assert.equal((await s.drink(a.token, '2026-11-03', { name: 'Coca', cat: 'soft', cl: 33, abv: 0 })).body.pause_broke, undefined)
+    assert.equal((await s.drink(a.token, '2026-11-03', { name: 'Blonde 0,4', cl: 33, abv: 0.4 })).body.pause_broke, undefined)
+    // Avant la pause : pas un craquage non plus
+    assert.equal((await s.drink(a.token, '2026-10-31')).body.pause_broke, undefined)
+
+    const r = await s.drink(a.token, '2026-11-03')
+    assert.deepEqual(r.body.pause_broke, { n: 3, total: 7 })
+    assert.equal((await s.call('GET', '/me', { token: a.token })).body.user.pause_until, null)
+    const st = await stats(s, a, b.token)
+    assert.deepEqual([st.pause, st.pause_end], [undefined, { kind: 'broke', day: '2026-11-03', n: 3, total: 7, private: false }])
+    const item = (await s.call('GET', '/feed', { token: b.token })).body.items.find((x) => x.kind === 'pause_broke')
+    assert.deepEqual([item.user_id, item.n, item.total, item.drink_id], [a.id, 3, 7, r.body.id])
+    const notif = () => s.call('GET', '/notifications', { token: b.token }).then((x) => x.body.items.find((n) => n.kind === 'pause_broke'))
+    assert.equal((await notif()).detail, 'Au jour 3 sur 7 de sa pause')
+    assert.equal((await s.drink(a.token, '2026-11-03')).body.pause_broke, undefined) // déjà arrêtée
+
+    await s.call('DELETE', `/drinks/${r.body.id}`, { token: a.token })
+    assert.equal((await s.call('GET', '/me', { token: a.token })).body.user.pause_until, '2026-11-07')
+    assert.ok(!(await s.call('GET', '/feed', { token: b.token })).body.items.some((x) => x.kind === 'pause_broke'))
+    assert.equal(await notif(), undefined)
+  })
+
+  test('conso corrigée en sans alcool : la pause reprend', async () => {
+    const a = await s.register('Bob')
+    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-01', until: '2026-11-07' } })
+    const r = await s.drink(a.token, '2026-11-03')
+    await s.call('PATCH', `/drinks/${r.body.id}`, { token: a.token, body: { abv: 0 } })
+    assert.equal((await s.call('GET', '/me', { token: a.token })).body.user.pause_until, '2026-11-07')
+  })
+
+  test('annonces dans le fil : pause commencée, puis réussie le lendemain de son dernier jour à 6h', async () => {
+    const a = await s.register('Bob')
+    const b = await s.register('Max')
+    const kinds = async () => (await s.call('GET', '/feed', { token: b.token })).body.items.filter((x) => x.kind?.startsWith('pause_')).map((x) => [x.kind, x.total])
+    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-03', until: '2026-11-05' } })
+    assert.deepEqual(await kinds(), [['pause_start', 3]])
+    s.clock.t = Date.parse('2026-11-06T05:59:00+01:00') // encore la soirée du 5
+    assert.deepEqual(await kinds(), [['pause_start', 3]])
+    s.clock.t = Date.parse('2026-11-06T06:01:00+01:00')
+    const items = (await s.call('GET', '/feed', { token: b.token })).body.items.filter((x) => x.kind === 'pause_done')
+    assert.deepEqual(items.map((x) => [x.at, x.total]), [[Date.parse('2026-11-06T06:00:00+01:00'), 3]])
+    assert.deepEqual((await stats(s, a, b.token)).pause_end, { kind: 'done', day: '2026-11-05', n: 3, total: 3, private: false })
+  })
+
+  test('pause gardée pour soi : ni annonce, ni notif, ni pastille pour les autres ; les titres restent', async () => {
+    const a = await s.register('Bob')
+    const b = await s.register('Max')
+    await s.call('PUT', `/users/${a.id}/follow`, { token: b.token, body: { follow: true } })
+    const r = await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-03', until: '2026-11-09', private: true } })
+    assert.equal(r.body.user.pause_private, true)
+    assert.equal((await stats(s, a, b.token)).pause, undefined)
+    assert.equal((await stats(s, a, a.token)).pause.private, true)
+    const d = await s.drink(a.token, '2026-11-03')
+    assert.ok(d.body.pause_broke && d.body.badges.some((x) => x.key === 'fragile'))
+    assert.ok(!(await s.call('GET', '/feed', { token: b.token })).body.items.some((x) => x.kind?.startsWith('pause_')))
+    assert.ok(!(await s.call('GET', '/notifications', { token: b.token })).body.items.some((n) => n.kind?.startsWith('pause_')))
+    assert.equal((await stats(s, a, b.token)).pause_end, undefined)
+  })
+
+  test('pause finie depuis longtemps : plus rien sur le profil', async () => {
+    const a = await s.register('Bob')
+    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-10-20', until: '2026-10-25' } })
+    const u = await stats(s, a, a.token)
+    assert.deepEqual([u.pause, u.pause_end], [undefined, undefined])
+  })
+})

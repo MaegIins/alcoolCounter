@@ -4,6 +4,9 @@
 // Une conso compte pour un titre si son nom correspond (sans accents ni casse), ou selon sa catégorie / son degré.
 // Pour en ajouter un : une ligne ici (clé stable : elle est enregistrée en base).
 
+// Jusqu'à 1,2 % : « sans alcool » (la limite légale en France). Une bière sans alcool ne casse pas une pause.
+export const SANS_ALCOOL = 1.2
+
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
 // d.f = nom déjà normalisé (computeTitles le calcule une fois par conso, pas une fois par titre)
 const named = (re) => (d) => re.test(d.f)
@@ -46,17 +49,29 @@ export const TITLES = [
   // Journées à grosse dose de caféine (mg notés sur les consos du jour)
   { key: 'surbooste', label: 'Surboosté', how: '3 journées à 600 mg de caféine', n: 3, cafDay: 600 },
   { key: 'ballondeau', label: 'Ballon d’eau', how: '300 verres d’eau', n: 300, extra: 'eau' },
+  // Jours sans alcool (soberDays d'affilée) : une pause d'alcool tenue jusqu'au bout, ou constatés après coup entre deux
+  // journées avec alcool (on n'a pas besoin d'avoir annoncé sa pause pour en faire une). Et craquer dès le premier soir.
+  { key: 'moine', label: 'Moine', how: 'Deux semaines sans alcool', n: 1, soberDays: 14 },
+  { key: 'chameau', label: 'Chameau', how: 'Un mois sans alcool', n: 1, soberDays: 30 },
+  { key: 'fragile', label: 'Fragile', how: 'Craquer dès le premier soir d’une pause', n: 1, pauseCrackDay: 1 },
 ]
 
-/** Titres débloqués d'après les consos d'une personne ({ name, cat, abv, day, caffeine }) et ses clopes / verres d'eau : Set de clés */
-export function computeTitles({ drinks = [], extras = {} }) {
+/** Titres débloqués d'après les consos d'une personne ({ name, cat, abv, day, caffeine }), ses clopes / verres d'eau
+ * et ses pauses d'alcool ({ total, done } : réussie, ou { total, brokeDay } : cassée au jour n) : Set de clés */
+export function computeTitles({ drinks = [], extras = {}, pauses = [] }) {
   const list = drinks.map((d) => ({ cat: d.cat, abv: d.abv, f: fold(d.name) }))
   const cafByDay = new Map()
   for (const d of drinks) if (d.caffeine > 0) cafByDay.set(d.day, (cafByDay.get(d.day) ?? 0) + d.caffeine)
+  // Plus longue série de jours sans alcool : entre deux journées avec alcool, ou une pause réussie
+  const alco = [...new Set(drinks.filter((d) => d.abv > SANS_ALCOOL).map((d) => d.day))].sort().map((d) => Date.parse(d) / 864e5)
+  let sober = Math.max(0, ...pauses.filter((p) => p.done).map((p) => p.total))
+  for (let i = 1; i < alco.length; i++) sober = Math.max(sober, alco[i] - alco[i - 1] - 1)
   const got = new Set()
   for (const t of TITLES) {
     let n = t.extra ? extras[t.extra] ?? 0 : 0
-    if (t.cafDay) for (const mg of cafByDay.values()) n += mg >= t.cafDay
+    if (t.soberDays) n = +(sober >= t.soberDays)
+    else if (t.pauseCrackDay) n = pauses.filter((p) => p.brokeDay != null && p.brokeDay <= t.pauseCrackDay).length
+    else if (t.cafDay) for (const mg of cafByDay.values()) n += mg >= t.cafDay
     else if (!t.extra) for (const d of list) if (t.match(d) && ++n >= t.n) break
     if (n >= t.n) got.add(t.key)
   }

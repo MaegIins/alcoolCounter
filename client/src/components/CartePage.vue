@@ -10,6 +10,7 @@ import PhotoField from './PhotoField.vue'
 import InfoFields from './InfoFields.vue'
 import PlacesList from './PlacesList.vue'
 import { burst, centerOf, vibrate, toast, ask, celebrateBadges } from '../juice'
+import { confirmPauseBreak, onPauseBroke } from '../pause'
 import { ui, openProduct } from '../nav'
 import Icon from './Icon.vue'
 import DrinkSpec from './DrinkSpec.vue'
@@ -105,8 +106,9 @@ async function toggleFav(p, e) {
   }
 }
 
-async function undo(row) {
+async function undo(row, restorePause) {
   await api(`/drinks/${row.id}`, { method: 'DELETE' }).catch(() => {})
+  restorePause?.()
   emit('saved')
   toast(`${row.name} annulé`)
 }
@@ -126,13 +128,15 @@ async function drinkNow(p, e) {
 }
 async function logNow(p, cl, x, y) {
   sizePick.value = null
+  if (!(await confirmPauseBreak(props.me, { abv: p.abv }))) return
   const units = Math.round(unitsOf({ cl, abv: p.abv }) * 10) / 10
   try {
     const row = await api('/drinks', { method: 'POST', body: { day: today(), product_id: p.id, cl } })
+    const restorePause = onPauseBroke(props.me, row)
     emit('saved')
     burst(x, y, { text: units ? `+${num(units)}` : '', icon: units ? '' : catOf(p.cat).fa, color: catOf(p.cat).hex })
     vibrate(30)
-    toast(`${p.name}${p.cat === 'biere' ? ` ${num(cl)} cl` : ''}${units ? ` +${num(units)}` : ''}`, { icon: catOf(p.cat).fa, action: { label: 'Annuler', run: () => undo(row) } })
+    toast(`${p.name}${p.cat === 'biere' ? ` ${num(cl)} cl` : ''}${units ? ` +${num(units)}` : ''}`, { icon: catOf(p.cat).fa, action: { label: 'Annuler', run: () => undo(row, restorePause) } })
     celebrateBadges(row.badges)
   } catch (e) {
     error.value = e.message

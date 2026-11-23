@@ -1,6 +1,7 @@
 <script setup>
-import { ref, watch } from 'vue'
-import { api, resizeImage } from '../api'
+import { ref, computed, watch } from 'vue'
+import { api, resizeImage, today, addDays } from '../api'
+import { pauseOf, pauseState, daysBetween, prettyDate } from '../pause'
 import { ask, toast } from '../juice'
 import { bump, go } from '../nav'
 import { hasNews } from '../changelog'
@@ -83,6 +84,67 @@ async function answer(u, ok) {
     toast(e.message)
   }
 }
+
+// Pause d'alcool : un nombre de jours ou une date de fin (incluse), à partir de ce soir. Une pause en cours se prolonge
+// (jamais ne se raccourcit) ; l'arrêter avant la fin, c'est abandonner, et c'est annoncé (sauf pause gardée pour soi).
+const pause = computed(() => pauseState(pauseOf(props.me)))
+const pauseEdit = ref(false)
+const pauseDays = ref(7)
+const pauseUntil = ref(addDays(today(), 6))
+const pausePrivate = ref(false)
+// Jours comptés depuis le début de la pause (en cours) ou ce soir (nouvelle)
+const pauseBase = computed(() => (pause.value ? props.me.pause_from : today()))
+const pauseMin = computed(() => (pause.value ? props.me.pause_until : today()))
+const presets = computed(() => [3, 7, 14, 30].filter((n) => !pause.value || n > pause.value.total))
+// Les deux champs se suivent : changer l'un recalcule l'autre
+const setPauseDays = (n) => {
+  pauseDays.value = n
+  if (n >= 1) pauseUntil.value = addDays(pauseBase.value, n - 1)
+}
+const setPauseUntil = (d) => {
+  pauseUntil.value = d
+  if (d) pauseDays.value = daysBetween(pauseBase.value, d) + 1
+}
+const pauseValid = computed(() => !!pauseUntil.value && pauseUntil.value >= pauseMin.value && pauseDays.value <= 366
+  && (!pause.value || pauseUntil.value > props.me.pause_until))
+const pauseBusy = ref(false)
+function editPause() {
+  // Pause en cours : on part de sa date de fin actuelle, pour la prolonger
+  setPauseUntil(pause.value ? props.me.pause_until : addDays(today(), 6))
+  pausePrivate.value = !!props.me.pause_private
+  pauseEdit.value = true
+}
+async function putPause(body) {
+  pauseBusy.value = true
+  try {
+    const r = await api('/me/pause', { method: 'PUT', body })
+    emit('update', { ...props.me, pause_from: r.user.pause_from, pause_until: r.user.pause_until, pause_private: r.user.pause_private })
+    return r
+  } catch (e) {
+    toast(e.message)
+  } finally {
+    pauseBusy.value = false
+  }
+}
+async function savePause() {
+  const r = await putPause(pause.value ? { until: pauseUntil.value } : { from: today(), until: pauseUntil.value, private: pausePrivate.value })
+  if (!r) return
+  pauseEdit.value = false
+  toast(`Au vert jusqu’au ${prettyDate(r.user.pause_until)}`, { icon: 'fa-seedling' })
+}
+async function stopPause() {
+  const ok = await ask({
+    icon: 'fa-seedling',
+    title: 'Abandonner ta pause ?',
+    message: `Tu en es au jour ${pause.value.n} sur ${pause.value.total}.${props.me.pause_private ? '' : ' Ce sera annoncé dans le fil de ta bande (sauf si tu viens juste de la lancer).'}`,
+    confirm: 'Abandonner',
+    cancel: 'Je continue',
+  })
+  if (!ok) return
+  const r = await putPause({ until: null })
+  if (r) toast(r.quit ? `Pause abandonnée au jour ${r.quit.n}` : 'Pause annulée', { icon: 'fa-seedling' })
+}
+const setPausePrivate = (on) => putPause({ until: props.me.pause_until, private: on }).then((r) => r && toast(on ? 'Pause gardée pour toi' : 'Pause visible par ta bande'))
 
 async function saveName() {
   nameMsg.value = {}
@@ -186,6 +248,77 @@ async function deleteAccount() {
       <p v-if="nameMsg.ok" class="px-5 pb-4 text-sm font-semibold text-hi">{{ nameMsg.ok }} <Icon name="check" /></p>
       <p v-if="nameMsg.err" class="bg-alert px-5 py-2.5 text-sm font-semibold text-white">{{ nameMsg.err }}</p>
     </form>
+
+    <section class="box">
+      <div class="flex items-start gap-4 p-5">
+        <span class="min-w-0 flex-1">
+          <span class="block font-bold"><Icon name="fa-seedling" class="text-sobre" /> Pause d’alcool</span>
+          <span v-if="pause" class="mt-1 block text-sm text-muted">
+            <template v-if="pause.upcoming">Commence le {{ prettyDate(me.pause_from) }}, </template>
+            <template v-else><b class="text-sobre">Jour {{ pause.n }} sur {{ pause.total }}</b> · </template>
+            jusqu’au {{ prettyDate(me.pause_until) }} inclus
+            <template v-if="!pause.upcoming"> · {{ pause.left > 1 ? `encore ${pause.left} jours` : 'dernier jour !' }}</template>
+          </span>
+          <span v-else class="mt-1 block text-sm text-muted">
+            Te mettre au vert quelques jours. Ta bande voit quand tu commences, quand tu réussis… et quand tu craques :
+            un verre d’alcool (plus de 1,2 %) noté pendant la pause l’arrête. Une pause se prolonge mais ne se raccourcit pas.
+          </span>
+        </span>
+        <button v-if="!pause && !pauseEdit" class="btn shrink-0 bg-sobre px-4 py-2 font-bold text-paper" @click="editPause">Faire une pause</button>
+      </div>
+      <template v-if="pause && !pauseEdit">
+        <label class="flex cursor-pointer items-center gap-3 border-t border-white/5 px-5 py-3 text-sm">
+          <span class="min-w-0 flex-1"><Icon name="lock" /> Garder ma pause pour moi <span class="text-muted">· ni annonce, ni pastille sur mon profil</span></span>
+          <input type="checkbox" role="switch" class="h-5 w-5 shrink-0 accent-[#8fb860]" :checked="me.pause_private" :disabled="pauseBusy" @change="setPausePrivate($event.target.checked)" />
+        </label>
+        <div class="flex gap-3 border-t border-white/5 px-5 py-4">
+          <button class="btn btn-ghost flex-1 py-2 font-semibold" @click="editPause">Prolonger</button>
+          <button class="btn btn-ghost flex-1 py-2 font-semibold text-alert" :disabled="pauseBusy" @click="stopPause">Abandonner</button>
+        </div>
+      </template>
+      <form v-if="pauseEdit" class="space-y-3 border-t border-white/5 p-5" @submit.prevent="savePause">
+        <div v-if="presets.length" class="flex flex-wrap gap-2">
+          <button
+            v-for="n in presets" :key="n" type="button"
+            class="rounded-full border px-3 py-1 text-sm font-semibold"
+            :class="pauseDays === n ? 'border-sobre bg-sobre/15 text-sobre' : 'border-white/10 text-muted hover:text-ink'"
+            @click="setPauseDays(n)"
+          >
+            {{ n }} jours
+          </button>
+        </div>
+        <label class="flex items-center gap-3">
+          <span class="w-28 text-sm font-semibold text-muted">{{ pause ? 'Durée totale' : 'Nombre de jours' }}</span>
+          <input
+            type="number" inputmode="numeric" :min="pause ? pause.total + 1 : 1" max="366"
+            :value="pauseDays" class="field min-w-0 flex-1 px-3 py-2"
+            @input="setPauseDays(Number($event.target.value))"
+          />
+        </label>
+        <label class="flex items-center gap-3">
+          <span class="w-28 text-sm font-semibold text-muted">Jusqu’au (inclus)</span>
+          <input
+            type="date" :min="pause ? addDays(me.pause_until, 1) : today()" :max="addDays(pauseBase, 365)"
+            :value="pauseUntil" class="field min-w-0 flex-1 px-3 py-2"
+            @input="setPauseUntil($event.target.value)"
+          />
+        </label>
+        <label v-if="!pause" class="flex cursor-pointer items-center gap-3 text-sm">
+          <input v-model="pausePrivate" type="checkbox" class="h-5 w-5 shrink-0 accent-[#8fb860]" />
+          <span><Icon name="lock" /> Garder ma pause pour moi <span class="text-muted">· ni annonce, ni pastille, les titres restent possibles</span></span>
+        </label>
+        <p class="text-sm text-muted">
+          <template v-if="pause">Depuis le {{ prettyDate(me.pause_from) }} : tu peux seulement la prolonger.</template>
+          <template v-else>À partir de ce soir.</template>
+        </p>
+        <div class="flex gap-3">
+          <button type="button" class="btn btn-ghost flex-1 py-2 font-semibold" @click="pauseEdit = false">Annuler</button>
+          <button :disabled="!pauseValid || pauseBusy" class="btn flex-1 bg-sobre py-2 font-bold text-paper disabled:opacity-30">
+            {{ pause ? 'Prolonger' : 'Au vert !' }}
+          </button>
+        </div>
+      </form>
+    </section>
 
     <section class="box">
       <label class="flex cursor-pointer items-start gap-4 p-5">

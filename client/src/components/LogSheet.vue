@@ -8,6 +8,7 @@ import {
 } from '../api'
 import { ui, bump, openProduct, closeLog } from '../nav'
 import { toast, ask, celebrateBadges, vibrate } from '../juice'
+import { confirmPauseBreak, onPauseBroke } from '../pause'
 import DrinkFields from './DrinkFields.vue'
 import Poster from './Poster.vue'
 import Stars from './Stars.vue'
@@ -228,6 +229,8 @@ async function save() {
       celebrateBadges(row.badges)
     } else {
       const d = sel.value
+      // En pause d'alcool : on demande avant de noter un verre alcoolisé
+      if (!(await confirmPauseBreak(props.me, { day: day.value, abv: Number(d.abv) }))) return
       const drink = { name: name.value, cat: d.cat, cl: Number(d.cl), abv: Number(d.abv), caffeine: d.caffeine }
       // Nouvelle boisson à mettre sur la carte : d'abord le produit (déjà là = pas grave), la conso y sera rattachée
       if (toCarte.value && d.mode !== 'product') await api('/products', { method: 'POST', body: drink }).catch(() => {})
@@ -240,10 +243,11 @@ async function save() {
         return again ? api('/drinks', { method: 'POST', body }) : null
       })
       if (!row) return close()
+      const restorePause = onPauseBroke(props.me, row)
       vibrate(30)
       toast(`${row.name}${row.units ? ` · +${num(row.units)}` : ''}`, {
         icon: catOf(row.cat).fa,
-        action: { label: 'Annuler', run: () => api(`/drinks/${row.id}`, { method: 'DELETE' }).then(() => (bump(), toast(`${row.name} annulé`))).catch(() => {}) },
+        action: { label: 'Annuler', run: () => api(`/drinks/${row.id}`, { method: 'DELETE' }).then(() => (restorePause(), bump(), toast(`${row.name} annulé`))).catch(() => {}) },
       })
       celebrateBadges(row.badges)
     }

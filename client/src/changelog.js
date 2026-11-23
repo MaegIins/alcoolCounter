@@ -5,6 +5,17 @@ import { reactive } from 'vue'
 
 export const CHANGELOG = [
   {
+    date: '2026-11-23',
+    title: 'Au vert',
+    items: [
+      'Envie de te mettre au vert ? Dans tes réglages, « Pause d’alcool » : choisis un nombre de jours ou une date de fin.',
+      'Le fil annonce quand quelqu’un se met au vert, et quand sa pause tient jusqu’au bout. Tu préfères la discrétion ? Tu peux la garder pour toi.',
+      'Un verre d’alcool noté pendant la pause l’arrête : c’est annoncé, tes abonnés ont une notif, et ton profil affiche « a craqué » quelques jours. Une bière sans alcool (1,2 % max) ne compte pas.',
+      'Une pause se prolonge mais ne se raccourcit pas, et l’arrêter avant la fin, c’est abandonner (annoncé aussi).',
+      'Quelques jours sans alcool pourraient bien débloquer un titre caché, pause annoncée ou pas… et craquer aussi.',
+    ],
+  },
+  {
     date: '2026-11-22',
     title: 'Le résumé de la soirée',
     items: [

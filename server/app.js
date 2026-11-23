@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import * as webpush from 'web-push'
 import { computeBadges, computeBadgeState, BADGES, GROUPS, isLate } from './badges.js'
-import { computeTitles, TITLES } from './titles.js'
+import { computeTitles, TITLES, SANS_ALCOOL } from './titles.js'
 
 // Chaque conso est enregistrée avec son volume et son degré : le score vient de l'alcool pur réellement bu.
 // 1 verre standard = 10 g d'alcool pur ; grammes = cl × 10 × degré/100 × 0,8 (densité de l'éthanol).
@@ -542,6 +542,20 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Suivre un profil privé envoie une demande (follows.pending = 1) qu'il accepte ou refuse.
   addCols('users', [['private', 'INTEGER NOT NULL DEFAULT 0']])
   addCols('follows', [['pending', 'INTEGER NOT NULL DEFAULT 0']])
+  // Pauses d'alcool : du jour from_day au jour until_day inclus (journées YYYY-MM-DD, comme les consos).
+  // broke_drink_id : le verre d'alcool noté pendant la pause, qui l'a arrêtée. Verre supprimé (« Annuler ») = pause qui reprend.
+  // quit_day / quit_at : arrêtée avant la fin depuis les réglages (abandon, annoncé). private : rien d'annoncé ni d'affiché.
+  db.exec(`CREATE TABLE IF NOT EXISTS pauses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    from_day TEXT NOT NULL,
+    until_day TEXT NOT NULL,
+    broke_drink_id INTEGER REFERENCES drinks(id) ON DELETE SET NULL,
+    credited INTEGER NOT NULL DEFAULT 0, -- réussie et comptée pour les titres
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS pauses_user ON pauses(user_id, id)`)
+  addCols('pauses', [['credited', 'INTEGER NOT NULL DEFAULT 0'], ['quit_day', 'TEXT'], ['quit_at', 'INTEGER'], ['private', 'INTEGER NOT NULL DEFAULT 0']])
   // shown = annoncé dans le fil d'activité (0 pour ceux enregistrés en silence : déjà là avant, pas « nouveaux »)
   if (!db.prepare('PRAGMA table_info(user_badges)').all().some((c) => c.name === 'shown')) {
     db.exec('ALTER TABLE user_badges ADD COLUMN shown INTEGER NOT NULL DEFAULT 0')
@@ -678,7 +692,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const token = bearer(req)
     const hash = token ? tokenHash(token) : null
     const user = hash
-      ? db.prepare('SELECT u.id, u.name, u.avatar_v, u.is_admin, u.private, s.last_used FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(hash)
+      ? db.prepare('SELECT u.id, u.name, u.avatar_v, u.is_admin, u.private, p.from_day AS pause_from, p.until_day AS pause_until, p.private AS pause_private, s.last_used FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN pauses p ON p.id = (SELECT MAX(id) FROM pauses WHERE user_id = u.id AND broke_drink_id IS NULL AND quit_day IS NULL) WHERE s.token = ?').get(hash)
       : null
     if (user && now() - user.last_used > SESSION_TTL) {
       db.prepare('DELETE FROM sessions WHERE token = ?').run(hash)
@@ -688,7 +702,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     // Dernière utilisation, mise à jour au plus une fois par heure
     if (now() - user.last_used > 3600e3) db.prepare('UPDATE sessions SET last_used = ? WHERE token = ?').run(now(), hash)
     delete user.last_used
-    req.user = { ...user, is_admin: !!user.is_admin, private: !!user.private }
+    req.user = { ...user, is_admin: !!user.is_admin, private: !!user.private, pause_private: !!user.pause_private }
     viewer = user.id
     next()
   }
@@ -817,7 +831,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   const PUSH_TEXT = {
     like: 'a liké ta conso', comment: 'a commenté ta conso', reply: 'a aussi commenté', comment_like: 'a liké ton commentaire', follow: 'te suit',
     follow_request: 'veut te suivre', follow_accept: 'a accepté ta demande d’abonnement',
-    admin_edit: 'a corrigé ta conso', admin_delete: 'a supprimé ta conso',
+    admin_edit: 'a corrigé ta conso', admin_delete: 'a supprimé ta conso', pause_broke: 'a craqué 🌱', pause_quit: 'a abandonné sa pause 🌱',
   }
   function pushNotif(userId, actorId, kind, drinkId, commentId, detail = null) {
     if (!pushOn || !PUSH_TEXT[kind]) return
@@ -862,6 +876,14 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     }
     return [...fresh, ...syncTitles(userId, hist, { read, silent })]
   }
+  // Pauses d'alcool d'une personne pour les titres : réussies (finies sans craquer ni abandonner) ou cassées (au jour n)
+  const pausesOf = (userId) => db.prepare(`
+    SELECT p.from_day, p.until_day, p.quit_day, d.day AS broke FROM pauses p LEFT JOIN drinks d ON d.id = p.broke_drink_id WHERE p.user_id = ?
+  `).all(userId).map((p) => ({
+    total: (Date.parse(p.until_day) - Date.parse(p.from_day)) / 864e5 + 1,
+    done: !p.broke && !p.quit_day && p.until_day < todayDay(),
+    brokeDay: p.broke ? (Date.parse(p.broke) - Date.parse(p.from_day)) / 864e5 + 1 : null,
+  }))
   // Titres cachés : même principe que les succès. Renvoie les nouveaux, au format { kind: 'title', key, label, how, icon }.
   const TITLE = new Map(TITLES.map((t) => [t.key, t]))
   const titleOut = (key) => { const t = TITLE.get(key); return t && { kind: 'title', key, label: t.label, how: t.how, icon: '🏷️' } }
@@ -872,6 +894,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       // Clopes et verres d'eau : { clope: n, eau: n }
       extras: hist ? hist.extras.reduce((m, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {})
         : Object.fromEntries(db.prepare('SELECT kind, COUNT(*) AS n FROM extras WHERE user_id = ? GROUP BY kind').all(userId).map((r) => [r.kind, r.n])),
+      pauses: pausesOf(userId),
     })
     const have = new Set(db.prepare('SELECT key FROM user_titles WHERE user_id = ?').all(userId).map((r) => r.key))
     const fresh = TITLES.filter((t) => got.has(t.key) && !have.has(t.key))
@@ -999,7 +1022,10 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     res.json({ ok: true })
   })
 
-  app.get('/api/me', auth, (req, res) => res.json({ user: req.user }))
+  app.get('/api/me', auth, (req, res) => {
+    creditPauses(req.user.id)
+    res.json({ user: req.user })
+  })
 
   // Photo de profil : le client envoie une image déjà redimensionnée (data URL)
   app.put('/api/me/avatar', auth, (req, res) => {
@@ -1299,13 +1325,16 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       if (dup) return res.status(409).json({ error: 'Déjà notée à l’instant', code: 'DUP', ago: Math.max(0, Math.round((now() - dup.at) / 1000)) })
     }
     const at = now()
-    const { out: id, badges } = newBadges(req.user.id, () =>
-      Number(db.prepare(`INSERT INTO drinks (user_id, day, at, name, cat, cl, abv, caffeine, product_id, rating, review, photo, photo_key, place_id)
+    let pauseBroke = null
+    const { out: id, badges } = newBadges(req.user.id, () => {
+      const id = Number(db.prepare(`INSERT INTO drinks (user_id, day, at, name, cat, cl, abv, caffeine, product_id, rating, review, photo, photo_key, place_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(req.user.id, day, at, drink.name, drink.cat, drink.cl, drink.abv, drink.caffeine, productId,
           log.rating ?? null, log.review ?? null, log.photo ?? null, log.photo ? photoKey() : null, placeIdFor(log.place, req.user.id, placeOpts(req))).lastInsertRowid)
-    )
-    res.json({ ...logOut(getLog(id)), badges })
+      pauseBroke = breakPause(req.user.id, id, day, drink.abv) // avant le calcul des titres (« Fragile »)
+      return id
+    })
+    res.json({ ...logOut(getLog(id)), badges, ...(pauseBroke && { pause_broke: pauseBroke }) })
   })
 
   // Résumé lisible d'une conso, pour les notifs de correction : « Pinte 50 cl à 5 % »
@@ -1377,6 +1406,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const { badges } = newBadges(owner, () => {
       if (keys.length) db.prepare(`UPDATE drinks SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => log[k]), id)
     })
+    recheckPause(id)
     if (owner !== req.user.id) {
       const after = db.prepare('SELECT * FROM drinks WHERE id = ?').get(id)
       logEdit(req.user.id, 'edit', before, after)
@@ -1427,8 +1457,30 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       if (!groups.has(k)) groups.set(k, { kind: 'badges', id: `b${k}`, user_id: r.user_id, user_name: r.user_name, avatar_v: r.avatar_v, at: r.at, badges: [] })
       groups.get(k).badges.push({ key: b.key, icon: b.icon, label: b.label, desc: b.desc })
     }
-    // Même instant qu'une conso (débloqué par elle) : le succès au-dessus, comme plus récent
-    const items = [...logs, ...groups.values()].sort((a, b) => b.at - a.at || (b.kind === 'badges') - (a.kind === 'badges'))
+    // Pauses d'alcool (pas celles gardées pour soi) dans la même tranche de temps : commencées (à leur création),
+    // cassées (au verre), abandonnées (à l'arrêt) et réussies (au lendemain de leur dernier jour, à 6h)
+    const inPage = (at) => at >= low && at <= now() && (!cursor || at < bAt)
+    const pauseItems = []
+    const pauses = db.prepare(`
+      SELECT p.*, d.id AS drink_id, d.name AS drink_name, d.cat AS drink_cat, d.day AS broke_day, d.at AS broke_at,
+        u.name AS user_name, u.avatar_v
+      FROM pauses p JOIN users u ON u.id = p.user_id LEFT JOIN drinks d ON d.id = p.broke_drink_id
+      WHERE p.private = 0 AND p.user_id IN (${ids.map(() => '?').join(',')})
+    `).all(...ids)
+    for (const p of pauses) {
+      const base = { user_id: p.user_id, user_name: p.user_name, avatar_v: p.avatar_v, total: pauseDay(p, p.until_day).total, until: p.until_day }
+      if (inPage(p.created_at)) pauseItems.push({ kind: 'pause_start', id: `ps${p.id}`, at: p.created_at, ...base })
+      if (p.drink_id && inPage(p.broke_at)) {
+        pauseItems.push({ kind: 'pause_broke', id: `p${p.id}`, at: p.broke_at, ...base, n: pauseDay(p, p.broke_day).n,
+          drink_id: p.drink_id, drink_name: p.drink_name, drink_cat: p.drink_cat })
+      } else if (p.quit_day && inPage(p.quit_at)) {
+        pauseItems.push({ kind: 'pause_quit', id: `pq${p.id}`, at: p.quit_at, ...base, n: pauseDay(p, p.quit_day).n })
+      } else if (!p.drink_id && !p.quit_day && inPage(pauseEndAt(p))) {
+        pauseItems.push({ kind: 'pause_done', id: `pd${p.id}`, at: pauseEndAt(p), ...base })
+      }
+    }
+    // Même instant qu'une conso (débloqué par elle) : le succès ou le craquage au-dessus, comme plus récent
+    const items = [...logs, ...groups.values(), ...pauseItems].sort((a, b) => b.at - a.at || !!b.kind - !!a.kind)
     res.json({ items, next: more ? `${logs.at(-1).at}:${logs.at(-1).id}` : null })
   })
 
@@ -1520,6 +1572,76 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     }
     res.json({ user: { ...req.user, private: priv } })
   })
+
+  // Pause d'alcool : { from, until, private } (journées, until incluse, au plus un an) ; { until: null } pour l'arrêter.
+  // Une pause en cours se prolonge, mais ne se raccourcit pas (sinon 30 jours ramenés à 14 = « Moine » à moindre frais).
+  // L'arrêter avant la fin, c'est abandonner : annoncé comme un craquage (sauf dans le quart d'heure : erreur de manip).
+  const activePause = (userId) => db.prepare('SELECT * FROM pauses WHERE user_id = ? AND broke_drink_id IS NULL AND quit_day IS NULL ORDER BY id DESC LIMIT 1').get(userId)
+  const QUIT_GRACE = 15 * 60e3
+  const pauseFollowers = (userId) => db.prepare('SELECT follower_id FROM follows WHERE followee_id = ? AND pending = 0').all(userId).map((r) => r.follower_id)
+  app.put('/api/me/pause', auth, (req, res) => {
+    const { from, until } = req.body ?? {}
+    const cur = activePause(req.user.id)
+    const live = cur && cur.until_day >= todayDay() ? cur : null
+    const off = { pause_from: null, pause_until: null, pause_private: false }
+    if (until === null) {
+      if (!live) return res.json({ user: { ...req.user, ...off } })
+      if (now() - live.created_at < QUIT_GRACE) {
+        db.prepare('DELETE FROM pauses WHERE id = ?').run(live.id)
+        return res.json({ user: { ...req.user, ...off } })
+      }
+      const day = todayDay() < live.from_day ? live.from_day : todayDay()
+      db.prepare('UPDATE pauses SET quit_day = ?, quit_at = ? WHERE id = ?').run(day, now(), live.id)
+      const { n, total } = pauseDay(live, day)
+      if (!live.private) for (const f of pauseFollowers(req.user.id)) notify(f, req.user.id, 'pause_quit', { detail: `Au jour ${n} sur ${total}` })
+      return res.json({ user: { ...req.user, ...off }, quit: { n, total } })
+    }
+    const priv = 'private' in (req.body ?? {}) ? req.body.private === true : !!live?.private
+    if (!isDay(until) || (!live && !isDay(from))) return bad(res, 'Date invalide')
+    const start = live ? live.from_day : from
+    const span = (Date.parse(until) - Date.parse(start)) / 864e5
+    if (span < 0) return bad(res, 'La fin de la pause doit venir après son début')
+    if (span > 366) return bad(res, 'Une pause d’un an maximum')
+    if (live && until < live.until_day) return bad(res, 'Une pause se prolonge, mais ne se raccourcit pas')
+    if (live) db.prepare('UPDATE pauses SET until_day = ?, private = ? WHERE id = ?').run(until, priv ? 1 : 0, live.id)
+    else db.prepare('INSERT INTO pauses (user_id, from_day, until_day, private, created_at) VALUES (?, ?, ?, ?, ?)').run(req.user.id, from, until, priv ? 1 : 0, now())
+    res.json({ user: { ...req.user, pause_from: start, pause_until: until, pause_private: priv } })
+  })
+  const shiftDay = (d, n) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 864e5).toISOString().slice(0, 10)
+  // Instant où une journée commence (6h, heure locale) : une pause réussie se termine au début du lendemain de until_day
+  const partsFmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+  const dayStartAt = (day) => {
+    const guess = Date.parse(`${day}T06:00:00Z`)
+    const p = Object.fromEntries(partsFmt.formatToParts(guess).map(({ type, value }) => [type, Number(value)]))
+    return guess - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - guess)
+  }
+  const pauseEndAt = (p) => dayStartAt(shiftDay(p.until_day, 1))
+  // Jour n sur total d'une pause, pour une journée
+  const pauseDay = (p, day) => ({ n: (Date.parse(day) - Date.parse(p.from_day)) / 864e5 + 1, total: (Date.parse(p.until_day) - Date.parse(p.from_day)) / 864e5 + 1 })
+  // Verre d'alcool (plus de 1,2 % : une bière sans alcool ne compte pas) noté pendant la pause en cours : elle s'arrête,
+  // la bande le voit dans le fil, les abonnés ont une notif (sauf pause gardée pour soi)
+  const breakPause = (userId, drinkId, day, abv) => {
+    const p = activePause(userId)
+    if (!p || !(abv > SANS_ALCOOL) || day < p.from_day || day > p.until_day) return null
+    db.prepare('UPDATE pauses SET broke_drink_id = ? WHERE id = ?').run(drinkId, p.id)
+    const { n, total } = pauseDay(p, day)
+    if (!p.private) for (const f of pauseFollowers(userId)) notify(f, userId, 'pause_broke', { drinkId, detail: `Au jour ${n} sur ${total} de sa pause` })
+    return { n, total }
+  }
+  // Pause finie sans craquer, pas encore comptée : titres à débloquer (« Moine »…). Rien ne se passe à la fin d'une pause
+  // (pas de tâche de fond) : on le fait à l'ouverture de l'appli (GET /me) ou en regardant son profil.
+  const creditPauses = (userId) => {
+    const { changes } = db.prepare('UPDATE pauses SET credited = 1 WHERE user_id = ? AND credited = 0 AND broke_drink_id IS NULL AND quit_day IS NULL AND until_day < ?')
+      .run(userId, todayDay())
+    if (changes) syncBadges(userId)
+  }
+  // Conso corrigée (plus d'alcool, autre journée) : si c'est elle qui avait cassé la pause, la pause reprend
+  const recheckPause = (drinkId) => {
+    const p = db.prepare('SELECT p.*, d.day, d.abv FROM pauses p JOIN drinks d ON d.id = p.broke_drink_id WHERE p.broke_drink_id = ?').get(drinkId)
+    if (!p || (p.abv > SANS_ALCOOL && p.day >= p.from_day && p.day <= p.until_day)) return
+    db.prepare('UPDATE pauses SET broke_drink_id = NULL WHERE id = ?').run(p.id)
+    db.prepare("DELETE FROM notifications WHERE kind = 'pause_broke' AND drink_id = ?").run(drinkId)
+  }
 
   // Toutes les boissons différentes d'une personne, avec ses chiffres : une boisson de la carte = une ligne, même si le
   // volume ou le degré d'une conso a changé (fiche corrigée, verre différent) ; hors carte, même nom, volume et degré
@@ -2251,6 +2373,17 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const follow = followState(req.user.id, id)
     // Profil privé que je ne vois pas : juste de quoi se présenter et demander à le suivre
     if (!canSee(id)) return res.json({ user, locked: true, followers, following, follow, iFollow: false, inBand: false })
+    // Pause d'alcool, visible de ceux qui voient ses consos (gardée pour soi : seulement soi) : en cours (pause), ou
+    // finie ces derniers jours (pause_end : craquée, abandonnée ou réussie)
+    creditPauses(id)
+    const last = db.prepare(`SELECT p.*, d.day AS broke_day FROM pauses p LEFT JOIN drinks d ON d.id = p.broke_drink_id
+      WHERE p.user_id = ? ORDER BY p.id DESC LIMIT 1`).get(id)
+    if (last && (!last.private || id === req.user.id)) {
+      const t = todayDay()
+      const end = last.broke_day ? ['broke', last.broke_day] : last.quit_day ? ['quit', last.quit_day] : last.until_day < t ? ['done', last.until_day] : null
+      if (!end) user.pause = { from: last.from_day, until: last.until_day, private: !!last.private }
+      else if (end[1] >= shiftDay(t, -3)) user.pause_end = { kind: end[0], day: end[1], ...pauseDay(last, end[1]), private: !!last.private }
+    }
     const { day } = req.query
     if (day !== undefined && !isDay(day)) return bad(res, 'Date invalide')
 

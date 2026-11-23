@@ -5,6 +5,7 @@ import { api } from '../api'
 import { ui, openLog } from '../nav'
 import LogCard from './LogCard.vue'
 import BadgeCard from './BadgeCard.vue'
+import PauseCard from './PauseCard.vue'
 
 const props = defineProps({ me: Object, colors: Object, solo: Boolean })
 // Fil de la bande, ou des gens que je suis (retenu sur l'appareil ; en solo, les abonnements)
@@ -65,6 +66,7 @@ async function more() {
       <TransitionGroup tag="div" name="item" class="divide-y divide-white/5 lg:grid lg:grid-cols-2 lg:gap-x-10 lg:divide-y-0 lg:[&>*]:border-b lg:[&>*]:border-white/5">
         <template v-for="l in items" :key="l.id">
           <BadgeCard v-if="l.kind === 'badges'" :item="l" :me="me" :colors="colors" />
+          <PauseCard v-else-if="l.kind?.startsWith('pause_')" :item="l" :me="me" :colors="colors" />
           <LogCard v-else :log="l" :me="me" :colors="colors" />
         </template>
       </TransitionGroup>

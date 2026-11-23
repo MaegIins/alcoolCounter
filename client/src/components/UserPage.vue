@@ -16,6 +16,7 @@ import ProductPicker from './ProductPicker.vue'
 import FollowList from './FollowList.vue'
 import UserDrinks from './UserDrinks.vue'
 import UserStats from './UserStats.vue'
+import { pauseState, prettyDate } from '../pause'
 
 const props = defineProps({ userId: Number, me: Object, colors: Object })
 
@@ -24,6 +25,8 @@ const error = ref('')
 // Onglet courant, gardé dans l'URL (?onglet=…)
 const tab = computed({ get: () => ui.tab || 'profil', set: setTab })
 const isMe = computed(() => props.userId === props.me.id)
+const pauseNow = computed(() => pauseState(data.value?.user?.pause))
+const pauseEnd = computed(() => data.value?.user?.pause_end)
 const zoom = ref(false) // photo de profil en grand
 
 let seq = 0
@@ -228,6 +231,14 @@ const dayNum = (day) => Number(day.slice(8))
         </button>
         <p class="text-sm text-muted">
           <span v-if="data.user.private" class="mr-1 rounded-full bg-white/5 px-2 py-0.5 text-xs"><Icon name="lock" /> privé</span>
+          <span v-if="pauseNow" class="mr-1 rounded-full bg-sobre/15 px-2 py-0.5 text-xs font-semibold text-sobre" :title="`Pause d’alcool jusqu’au ${prettyDate(data.user.pause.until)} inclus`">
+            <Icon :name="data.user.pause.private ? 'lock' : 'fa-seedling'" /> au vert<template v-if="!pauseNow.upcoming"> · jour {{ pauseNow.n }}/{{ pauseNow.total }}</template>
+          </span>
+          <span v-else-if="pauseEnd" class="mr-1 rounded-full px-2 py-0.5 text-xs font-semibold" :class="pauseEnd.kind === 'done' ? 'bg-sobre/15 text-sobre' : 'bg-alert/15 text-alert'">
+            <Icon :name="pauseEnd.private ? 'lock' : pauseEnd.kind === 'done' ? 'fa-trophy' : 'fa-seedling'" />
+            {{ pauseEnd.kind === 'done' ? `a tenu ${pauseEnd.total} jour${pauseEnd.total > 1 ? 's' : ''} sans alcool`
+              : `${pauseEnd.kind === 'quit' ? 'a abandonné' : 'a craqué'} au jour ${pauseEnd.n}/${pauseEnd.total}` }}
+          </span>
           <span v-if="!isMe && !data.inBand" class="mr-1 rounded-full bg-white/5 px-2 py-0.5 text-xs">pas dans ta bande</span>
           Depuis {{ since }}<template v-if="data.wins"> · <Icon name="crown" class="text-hi" /> {{ data.wins }} journée{{ data.wins > 1 ? 's' : '' }} gagnée{{ data.wins > 1 ? 's' : '' }}</template>
         </p>
