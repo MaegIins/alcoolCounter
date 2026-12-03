@@ -1799,7 +1799,10 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   })
   // Succès obtenus par chacun (anneau de palier autour des avatars, partout dans l'appli)
   app.get('/api/ranks', auth, (req, res) => {
-    const counts = Object.fromEntries(db.prepare('SELECT user_id, COUNT(*) AS n FROM user_badges GROUP BY user_id').all().map((r) => [r.user_id, r.n]))
+    // (seulement les succès qui existent encore : même total que la page profil)
+    const keys = BADGES.map((b) => b.key)
+    const counts = Object.fromEntries(db.prepare(`SELECT user_id, COUNT(*) AS n FROM user_badges WHERE key IN (${keys.map(() => '?').join(',')}) GROUP BY user_id`)
+      .all(...keys).map((r) => [r.user_id, r.n]))
     // Titre affiché de chacun (choisi et débloqué)
     const titles = Object.fromEntries(db.prepare('SELECT u.id, u.title FROM users u JOIN user_titles t ON t.user_id = u.id AND t.key = u.title').all()
       .map((r) => [r.id, TITLE.get(r.title)?.label]).filter(([, l]) => l))
@@ -2413,7 +2416,13 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       db.prepare(`SELECT COUNT(*) AS n FROM extras WHERE user_id = ? AND kind = ?${d ? ' AND day = ?' : ''}`).get(...[id, kind, d].filter(Boolean)).n
     const wins = req.group ? winsMap(req.query.winsBefore, req.group.id)[id] || 0 : 0
     // Succès : victoires dans sa meilleure bande (pareil quelle que soit la bande de celui qui regarde)
-    const { got, progress } = computeBadgeState({ ...historyOf(id), wins: bestWins(id) })
+    const { got: live, progress } = computeBadgeState({ ...historyOf(id), wins: bestWins(id) })
+    // Même compte que l'anneau partout ailleurs (/api/ranks) : les succès enregistrés, qu'on garde même si on les reperd.
+    // Ceux qui viennent de tomber sans être encore enregistrés (synchro paresseuse) le sont tout de suite.
+    const kept = () => new Set(db.prepare('SELECT key FROM user_badges WHERE user_id = ?').all(id).map((r) => r.key))
+    let have = kept()
+    if ([...live].some((k) => !have.has(k))) { syncBadges(id); have = kept() }
+    const got = new Set(BADGES.filter((b) => have.has(b.key)).map((b) => b.key))
     // Rareté : part des joueurs (ceux qui ont noté au moins une conso) qui ont chaque succès
     const players = db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM drinks').get().n || 1
     const owners = Object.fromEntries(db.prepare('SELECT key, COUNT(*) AS n FROM user_badges GROUP BY key').all().map((r) => [r.key, r.n]))

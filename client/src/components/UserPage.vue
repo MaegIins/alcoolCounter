@@ -35,7 +35,11 @@ async function load() {
   error.value = ''
   try {
     const d = await api(`/users/${props.userId}/stats?winsBefore=${today()}`)
-    if (s === seq) data.value = d
+    if (s !== seq) return
+    data.value = d
+    // Palier à jour ici (succès tout juste enregistrés) : les anneaux ailleurs suivent
+    const got = d.badges?.filter((b) => b.got).length
+    if (got != null && got !== rankFor(props.userId)?.got) refreshRanks()
   } catch (e) {
     if (s === seq) error.value = e.message
   }

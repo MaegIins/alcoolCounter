@@ -611,6 +611,17 @@ describe('badges', () => {
     assert.deepEqual([secret.label, secret.desc, secret.got], ['???', 'Badge secret', false])
     assert.ok(st.badgeGroups.some((g) => g.key === 'secret'))
   })
+
+  test('palier : le profil compte les mêmes succès que /ranks (même reperdus)', async () => {
+    const a = await s.register('Alice')
+    const first = await s.drink(a.token, '2026-11-02')
+    await s.call('DELETE', `/drinks/${first.body.id}`, { token: a.token }) // plus aucune conso : « premiere » reperdu
+    const st = (await s.call('GET', `/users/${a.id}/stats`, { token: a.token })).body
+    assert.ok(st.badges.find((b) => b.key === 'premiere').got)
+    const ranks = (await s.call('GET', '/ranks', { token: a.token })).body
+    assert.equal(st.badges.filter((b) => b.got).length, ranks.counts[a.id])
+    assert.equal(st.badges.length, ranks.total)
+  })
 })
 
 describe('modifier un produit', () => {

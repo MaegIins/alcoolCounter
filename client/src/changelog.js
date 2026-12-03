@@ -5,6 +5,14 @@ import { reactive } from 'vue'
 
 export const CHANGELOG = [
   {
+    date: '2026-12-03',
+    title: 'Anneaux raccord',
+    items: [
+      'La couleur de l’anneau autour de ta photo est maintenant la même sur ton profil et partout ailleurs dans l’appli.',
+      'Un succès débloqué reste à toi, même si une conso corrigée ou supprimée te le ferait reperdre.',
+    ],
+  },
+  {
     date: '2026-11-23',
     title: 'Au vert',
     items: [
