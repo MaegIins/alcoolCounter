@@ -145,6 +145,15 @@ describe('consos', () => {
     const fav = (await s.call('GET', '/drinks/favorites', { token })).body
     assert.deepEqual(fav.map((f) => [f.name, f.abv, f.count]), [['Pinte', 5, 3], ['Pinte', 8, 1], ['Shot', 40, 1]])
   })
+
+  test('boissons habituelles : une même boisson à des volumes différents ne fait qu’une ligne (dernier volume)', async () => {
+    const { token } = await s.register('Bob')
+    const coca = { name: 'Coca', cat: 'soft', abv: 0 }
+    await s.drink(token, '2026-11-01', { ...coca, cl: 33 }, 2)
+    await s.drink(token, '2026-11-02', { ...coca, cl: 25 })
+    const fav = (await s.call('GET', '/drinks/favorites', { token })).body
+    assert.deepEqual(fav.map((f) => [f.name, f.cl, f.count]), [['Coca', 25, 3]])
+  })
 })
 
 describe('résumé de soirée', () => {

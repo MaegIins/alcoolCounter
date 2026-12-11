@@ -2109,11 +2109,21 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     res.json({ ok: true })
   })
 
+  // Boissons habituelles (le « + ») : une boisson = une ligne, quel que soit le volume de chaque verre (bière en demi ou
+  // en pinte, soft plus ou moins rempli…), proposée au volume et à la caféine du dernier verre. Une boisson de la carte
+  // se reconnaît à sa fiche ; hors carte, au nom, à la catégorie et au degré.
   app.get('/api/drinks/favorites', auth, (req, res) => {
     res.json(db.prepare(`
-      SELECT d.name, d.cat, d.cl, d.abv, MAX(d.caffeine) AS caffeine, MAX(d.product_id) AS product_id, MAX(p.photo_key) AS product_photo_key, COUNT(*) AS count
-      FROM drinks d LEFT JOIN products p ON p.id = d.product_id WHERE d.user_id = ?
-      GROUP BY d.name, d.cat, d.cl, d.abv ORDER BY count DESC, MAX(d.at) DESC LIMIT 12
+      WITH r AS (
+        SELECT d.*,
+          ROW_NUMBER() OVER w AS rn, COUNT(*) OVER (PARTITION BY COALESCE('p' || d.product_id, 'n' || lower(d.name) || '|' || d.cat || '|' || d.abv)) AS count
+        FROM drinks d WHERE d.user_id = ?
+        WINDOW w AS (PARTITION BY COALESCE('p' || d.product_id, 'n' || lower(d.name) || '|' || d.cat || '|' || d.abv) ORDER BY d.at DESC, d.id DESC)
+      )
+      SELECT COALESCE(p.name, r.name) AS name, COALESCE(p.cat, r.cat) AS cat, r.cl, COALESCE(p.abv, r.abv) AS abv, r.caffeine,
+        r.product_id, p.photo_key AS product_photo_key, r.count
+      FROM r LEFT JOIN products p ON p.id = r.product_id WHERE r.rn = 1
+      ORDER BY r.count DESC, r.at DESC LIMIT 12
     `).all(req.user.id))
   })
 
