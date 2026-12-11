@@ -4,7 +4,7 @@ import { isWorkPlace, placeIcon } from '../utils.js'
 // un avis et une photo, tous facultatifs. Sert aussi à compléter ou supprimer une conso (preset.edit).
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import {
-  api, FORMATS, MAX_CL, catOf, drinkId, unitsOf, num, fmtDrink, today, addDays, prettyDay, resizePhoto, photoUrl,
+  api, FORMATS, RESIZABLE, MAX_CL, catOf, drinkId, unitsOf, num, fmtDrink, today, addDays, prettyDay, resizePhoto, photoUrl,
 } from '../api'
 import { ui, bump, openProduct, closeLog } from '../nav'
 import { toast, ask, celebrateBadges, vibrate } from '../juice'
@@ -127,7 +127,7 @@ function pickPlace(p) {
 }
 
 function choose(d) {
-  sel.value = { name: d.name, cat: d.cat, cl: d.cl, abv: d.abv, caffeine: d.caffeine, product_id: d.product_id ?? null, product_photo_key: d.product_photo_key ?? null, mode: 'product' }
+  sel.value = { name: d.name, cat: d.cat, cl: d.cl, abv: d.abv, caffeine: d.caffeine, product_id: d.product_id ?? null, product_photo_key: d.product_photo_key ?? null, my_cl: d.my_cl ?? null, default_cl: d.default_cl ?? null, mode: 'product' }
   step.value = 'details'
 }
 function chooseFormat(f) {
@@ -159,13 +159,17 @@ async function addExtra(kind) {
 // --- Étape 2 : détails ----------------------------------------------------------------
 const free = computed(() => sel.value && (sel.value.mode === 'format' || sel.value.mode === 'custom'))
 
-// Une fiche de la carte = une boisson ; pour une bière, la contenance se choisit à chaque verre (demi, bouteille,
-// pinte…) : celle de la fiche et les formats usuels. Cocktails, alcools, vins : la dose de la fiche, fixe.
+// Une fiche de la carte = une boisson ; pour une bière ou un soft, la contenance se choisit à chaque verre (demi,
+// bouteille, pinte, ou n'importe quel volume en cl) : celle de la fiche, la mienne d'habitude et les formats usuels.
+// Cocktails, alcools, vins : la dose de la fiche, fixe.
 const baseCl = ref(null)
-watch(() => sel.value?.mode === 'product' && sel.value.product_id, (id) => (baseCl.value = id ? Number(sel.value.cl) : null), { immediate: true })
+watch(() => sel.value?.mode === 'product' && sel.value.product_id, (id) => (baseCl.value = id ? Number(sel.value.default_cl ?? sel.value.cl) : null), { immediate: true })
+const resizable = computed(() => baseCl.value != null && RESIZABLE.includes(sel.value.cat))
 const sizes = computed(() => {
-  if (baseCl.value == null || sel.value.cat !== 'biere') return []
+  if (!resizable.value) return []
   const out = new Map([[baseCl.value, null]])
+  const mine = Number(sel.value.my_cl)
+  if (mine > 0 && !out.has(mine)) out.set(mine, 'Mon habitude')
   for (const f of FORMATS) if (f.cat === sel.value.cat && !out.get(f.cl)) out.set(f.cl, f.name)
   return [...out].map(([cl, label]) => ({ cl, label })).sort((a, b) => a.cl - b.cl)
 })
@@ -182,7 +186,7 @@ const caffeine = computed(() => {
 const valid = computed(() => {
   const d = sel.value
   if (!d) return false
-  if (!free.value) return true
+  if (!free.value) return !resizable.value || (d.cl > 0 && d.cl <= MAX_CL)
   return !!name.value && d.cl > 0 && d.cl <= MAX_CL && d.abv >= 0 && d.abv <= 100
 })
 const yesterday = computed(() => addDays(today(), -1))
@@ -428,10 +432,10 @@ async function remove() {
             </div>
           </div>
 
-          <!-- Contenance (boisson de la carte) -->
-          <div v-if="sizes.length > 1">
+          <!-- Contenance (bière ou soft de la carte) : un format, ou le volume exact en cl -->
+          <div v-if="resizable">
             <span class="kicker">Contenance</span>
-            <div class="mt-2 flex flex-wrap gap-1.5">
+            <div class="mt-2 flex flex-wrap items-center gap-1.5">
               <button
                 v-for="z in sizes"
                 :key="z.cl"
@@ -442,6 +446,15 @@ async function remove() {
               >
                 {{ z.label ? `${z.label} · ` : '' }}{{ num(z.cl) }} cl
               </button>
+              <label class="flex items-center gap-1.5 text-sm text-muted">
+                <input
+                  v-model.number="sel.cl"
+                  type="number" inputmode="decimal" min="0.5" :max="MAX_CL" step="0.5"
+                  aria-label="Contenance en cl"
+                  class="field w-20 px-3 py-1 text-base text-ink"
+                />
+                cl
+              </label>
             </div>
           </div>
 

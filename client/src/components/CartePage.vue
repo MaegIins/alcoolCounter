@@ -1,7 +1,7 @@
 <script setup>
 // La carte : produits partagés que tout le monde peut compléter. ★ = favori (en haut du ＋).
 import { ref, computed, watch, onMounted } from 'vue'
-import { api, CATS, MAX_CL, FORMATS, catOf, num, unitsOf, today, photoUrl } from '../api'
+import { api, CATS, MAX_CL, FORMATS, RESIZABLE, catOf, num, unitsOf, today, photoUrl } from '../api'
 import DrinkFields from './DrinkFields.vue'
 import Pager from './Pager.vue'
 import Stars from './Stars.vue'
@@ -113,19 +113,23 @@ async function undo(row, restorePause) {
   toast(`${row.name} annulé`)
 }
 
-// « + » : un verre tout de suite. Une bière : d'abord le format (demi, bouteille, pinte…), dans une petite modale.
-const sizePick = ref(null) // { p, x, y, sizes }
+// « + » : un verre tout de suite. Une bière ou un soft : d'abord le format (demi, bouteille, pinte… ou le volume
+// exact en cl), dans une petite modale.
+const sizePick = ref(null) // { p, x, y, sizes, custom }
 async function drinkNow(p, e) {
   error.value = ''
   const [x, y] = centerOf(e)
-  if (p.cat !== 'biere') return logNow(p, p.cl, x, y)
-  const sizes = new Map(FORMATS.filter((f) => f.cat === 'biere').map((f) => [f.cl, f.name]))
-  if (!sizes.has(p.cl)) sizes.set(p.cl, null)
+  if (!RESIZABLE.includes(p.cat)) return logNow(p, p.cl, x, y)
+  const base = p.default_cl ?? p.cl
+  const sizes = new Map([[base, null]])
+  if (p.my_cl > 0 && !sizes.has(p.my_cl)) sizes.set(p.my_cl, 'Mon habitude')
+  for (const f of FORMATS) if (f.cat === p.cat && !sizes.get(f.cl)) sizes.set(f.cl, f.name)
   sizePick.value = {
-    p, x, y,
+    p, x, y, custom: null,
     sizes: [...sizes].sort((a, b) => a[0] - b[0]).map(([cl, label]) => ({ cl, label, units: unitsOf({ cl, abv: p.abv }), usual: cl === p.cl, mine: cl === p.my_cl })),
   }
 }
+const customOk = computed(() => sizePick.value?.custom > 0 && sizePick.value.custom <= MAX_CL)
 async function logNow(p, cl, x, y) {
   sizePick.value = null
   if (!(await confirmPauseBreak(props.me, { abv: p.abv }))) return
@@ -136,7 +140,7 @@ async function logNow(p, cl, x, y) {
     emit('saved')
     burst(x, y, { text: units ? `+${num(units)}` : '', icon: units ? '' : catOf(p.cat).fa, color: catOf(p.cat).hex })
     vibrate(30)
-    toast(`${p.name}${p.cat === 'biere' ? ` ${num(cl)} cl` : ''}${units ? ` +${num(units)}` : ''}`, { icon: catOf(p.cat).fa, action: { label: 'Annuler', run: () => undo(row, restorePause) } })
+    toast(`${p.name}${RESIZABLE.includes(p.cat) ? ` ${num(cl)} cl` : ''}${units ? ` +${num(units)}` : ''}`, { icon: catOf(p.cat).fa, action: { label: 'Annuler', run: () => undo(row, restorePause) } })
     celebrateBadges(row.badges)
   } catch (e) {
     error.value = e.message
@@ -338,7 +342,7 @@ async function create() {
             <Icon name="close" />
           </button>
           <button class="btn btn-hi shrink-0 px-3 py-2 font-bold" :aria-label="`Je bois un ${p.name}`" @click="drinkNow(p, $event)">
-            <template v-if="p.cat === 'biere'"><Icon name="plus" /></template>
+            <template v-if="RESIZABLE.includes(p.cat)"><Icon name="plus" /></template>
             <template v-else>{{ p.units ? `+${num(p.units)}` : '+1' }}</template>
           </button>
           </div>
@@ -349,7 +353,7 @@ async function create() {
     </div>
     </template>
 
-    <!-- Format d'une bière, avant de l'ajouter -->
+    <!-- Format d'une bière ou d'un soft, avant de l'ajouter -->
     <Transition name="sheet">
       <div v-if="sizePick" class="fixed inset-0 z-[80] flex items-end justify-center bg-black/60 p-4 backdrop-blur-sm sm:items-center" @click.self="sizePick = null">
         <div class="sheet-panel box w-full max-w-sm p-6" role="dialog" aria-modal="true" :aria-label="`Format de ${sizePick.p.name}`">
@@ -364,8 +368,25 @@ async function create() {
               @click="logNow(sizePick.p, z.cl, sizePick.x, sizePick.y)"
             >
               <span>{{ z.label ?? 'Format de la fiche' }} · {{ num(z.cl) }} cl<span v-if="z.mine" class="ml-1.5 text-xs font-semibold opacity-80">habituel</span></span>
-              <span class="tabular-nums">+{{ num(Math.round(z.units * 10) / 10) }}</span>
+              <span v-if="z.units" class="tabular-nums">+{{ num(Math.round(z.units * 10) / 10) }}</span>
             </button>
+            <!-- Autre contenance : bouteille de 75 cl, verre plus ou moins rempli… -->
+            <form class="flex items-center gap-2" @submit.prevent="customOk && logNow(sizePick.p, sizePick.custom, sizePick.x, sizePick.y)">
+              <label class="flex flex-1 items-center gap-2 text-sm text-muted">
+                Autre
+                <input
+                  v-model.number="sizePick.custom"
+                  type="number" inputmode="decimal" min="0.5" :max="MAX_CL" step="0.5"
+                  placeholder="75"
+                  aria-label="Contenance en cl"
+                  class="field w-full min-w-0 flex-1 px-3 py-2.5 text-base text-ink"
+                />
+                cl
+              </label>
+              <button type="submit" class="btn btn-hi shrink-0 px-4 py-2.5 font-bold" :disabled="!customOk">
+                {{ customOk && sizePick.p.abv > 0 ? `+${num(Math.round(unitsOf({ cl: sizePick.custom, abv: sizePick.p.abv }) * 10) / 10)}` : 'OK' }}
+              </button>
+            </form>
           </div>
           <button class="btn mt-3 w-full bg-white/5 py-2.5 font-bold hover:bg-white/10" @click="sizePick = null">Annuler</button>
         </div>

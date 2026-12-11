@@ -32,6 +32,8 @@ export const FORMATS = [
   { name: 'Soda', cat: 'soft', cl: 33, abv: 0 },
   { name: 'Café', cat: 'chaud', cl: 5, abv: 0 },
 ]
+// Catégories dont la contenance se choisit à chaque verre (bouteille de 75 cl, verre de soda plus ou moins rempli…)
+export const RESIZABLE = ['biere', 'soft', 'energy']
 // Caféine (mg) estimée d'après le nom, la catégorie et le volume : même règle que le serveur (guessCaffeine).
 // Repères : expresso 80 mg, thé 40 mg, énergisant 32 mg/100 ml (Monster 50 cl = 160 mg), cola 10 mg/100 ml.
 const fold = (s) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()

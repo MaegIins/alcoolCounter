@@ -5,6 +5,14 @@ import { reactive } from 'vue'
 
 export const CHANGELOG = [
   {
+    date: '2026-12-11',
+    title: 'À la louche',
+    items: [
+      'Bière de 75 cl, grande bouteille de 66 cl ? Au moment de l’ajouter, tape la contenance exacte en cl dans « Autre ».',
+      'Pareil pour les softs et les énergisants : un verre plus ou moins rempli, tu mets ce que tu as vraiment bu.',
+    ],
+  },
+  {
     date: '2026-12-03',
     title: 'Anneaux raccord',
     items: [
