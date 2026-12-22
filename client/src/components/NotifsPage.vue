@@ -1,10 +1,11 @@
 <script setup>
-// Mes notifs : likes, commentaires, réponses, nouveaux abonnés et demandes d'abonnement (profil privé), succès débloqués. Ouvrir la page les marque comme lues
+// Mes notifs : likes, commentaires, réponses, nouveaux abonnés et demandes d'abonnement (profil privé), succès débloqués,
+// invitations dans un logis. Ouvrir la page les marque comme lues
 // (les nouvelles restent surlignées le temps de la visite).
 import { ref, onMounted } from 'vue'
 import { toast } from '../juice'
 import { api, catOf, timeAgo } from '../api'
-import { goBack, openPost, openUser } from '../nav'
+import { goBack, openPost, openUser, openPlace } from '../nav'
 import { notifs } from '../notifs'
 import Avatar from './Avatar.vue'
 import Icon from './Icon.vue'
@@ -47,6 +48,8 @@ const KINDS = {
   admin_delete: { icon: 'fa-trash', color: 'text-alert', text: 'a supprimé ta conso' },
   pause_broke: { icon: 'fa-seedling', color: 'text-alert', text: 'a craqué pendant sa pause' },
   pause_quit: { icon: 'fa-seedling', color: 'text-alert', text: 'a abandonné sa pause' },
+  home_invite: { icon: 'fa-house-user', color: 'text-hi', text: 't’invite dans son logis' },
+  home_accept: { icon: 'fa-house-user', color: 'text-cocktail', text: 'a rejoint ton logis' },
 }
 // Demande d'abonnement : accepter (elle devient « te suit ») ou refuser (elle disparaît)
 const answering = ref(null)
@@ -59,6 +62,27 @@ async function answer(n, ok) {
   } catch (e) {
     toast(e.message)
     if (e.status === 404) items.value = items.value.filter((x) => x.id !== n.id) // déjà annulée
+  } finally {
+    answering.value = null
+  }
+}
+// Invitation dans un logis : accepter (en fusionnant ou non mes verres « Chez moi ») ou refuser
+const merge = ref({}) // id de notif → case « fusionner » (cochée d'office)
+async function answerHome(n, ok) {
+  answering.value = n.id
+  try {
+    if (ok) {
+      const r = await api(`/home/invites/from/${n.actor_id}/accept`, { method: 'POST', body: { merge: n.home_drinks > 0 && merge.value[n.id] !== false } })
+      items.value = items.value.filter((x) => x.id !== n.id)
+      toast('Bienvenue chez vous !')
+      openPlace(r.place_id)
+    } else {
+      await api(`/home/invites/from/${n.actor_id}`, { method: 'DELETE' })
+      items.value = items.value.filter((x) => x.id !== n.id)
+    }
+  } catch (e) {
+    toast(e.message)
+    if (e.status === 404) items.value = items.value.filter((x) => x.id !== n.id) // annulée entre-temps
   } finally {
     answering.value = null
   }
@@ -113,6 +137,19 @@ const open = (n) => (n.kind === 'badge' || n.kind === 'title' ? openUser(n.actor
           </span>
           <span v-if="!n.read" class="mt-2 h-2 w-2 shrink-0 rounded-full bg-hi" aria-label="Nouvelle" />
         </button>
+        <div v-if="n.kind === 'home_invite'" class="space-y-2 pb-3 pl-14">
+          <label v-if="n.home_drinks" class="flex items-start gap-2 text-sm text-muted">
+            <input type="checkbox" class="mt-0.5 h-4 w-4 accent-[#d4bc35]" :checked="merge[n.id] !== false" @change="merge[n.id] = $event.target.checked" />
+            <span>
+              Les {{ n.home_drinks }} verre{{ n.home_drinks > 1 ? 's' : '' }} déjà notés chez moi passent au logis
+              <span class="block text-xs text-faint">Décoche si tu déménages : ton ancien chez-toi restera à part, avec son historique.</span>
+            </span>
+          </label>
+          <div class="flex gap-2">
+            <button class="btn btn-hi px-4 py-1.5 text-sm font-bold" :disabled="answering === n.id" @click="answerHome(n, true)">Accepter</button>
+            <button class="btn btn-ghost px-4 py-1.5 text-sm font-semibold" :disabled="answering === n.id" @click="answerHome(n, false)">Refuser</button>
+          </div>
+        </div>
         <div v-if="n.kind === 'follow_request'" class="flex gap-2 pb-3 pl-14">
           <button class="btn btn-hi px-4 py-1.5 text-sm font-bold" :disabled="answering === n.id" @click="answer(n, true)">Accepter</button>
           <button class="btn btn-ghost px-4 py-1.5 text-sm font-semibold" :disabled="answering === n.id" @click="answer(n, false)">Refuser</button>

@@ -34,7 +34,7 @@ const shown = computed(() => {
 })
 
 // --- Modifier un lieu (formulaire partagé avec la page du lieu) ----------------------------------
-const canEdit = (p) => p.mine || props.me.is_admin
+const canEdit = (p) => props.me.is_admin || (p.mine && !p.generic)
 const editing = ref(null) // id du lieu en cours de modification
 // --- Nouveau lieu (même formulaire, sans id) ; le nom reprend la recherche en cours ---
 const draft = ref(null)

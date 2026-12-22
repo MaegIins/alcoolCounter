@@ -1,5 +1,5 @@
 <script setup>
-import { isWorkPlace, placeIcon } from '../utils.js'
+import { GENERIC_PLACES, genericOf, placeIcon } from '../utils.js'
 // Le « + » : choisir ce qu'on boit (carte, habitudes, format ou sur mesure), puis la date, une note,
 // un avis et une photo, tous facultatifs. Sert aussi à compléter ou supprimer une conso (preset.edit).
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
@@ -104,27 +104,34 @@ const exact = computed(() => results.value.some((r) => norm(r.name) === norm(que
 // Lieux proposés sous « Où ? » : champ vide → mes lieux récents (ou, si je n'en ai pas, les plus fréquentés autour
 // de moi) ; en tapant → tous les lieux visibles qui contiennent le texte, pour réutiliser ceux des autres
 // au lieu de créer un doublon. Un lieu déjà choisi reste affiché pour pouvoir le désélectionner.
-// « Chez moi » est toujours proposé en premier (les autres le voient « Chez <mon pseudo> ») ;
-// s'il n'existe pas encore, le serveur le crée au premier verre.
+// « Chez moi » est toujours proposé en premier (les autres le voient « Chez <mon pseudo> », ou au nom du logis) ;
+// s'il n'existe pas encore, le serveur le crée au premier verre. Les lieux génériques (« Dans la rue »…) sont
+// toujours proposés aussi, sur leur ligne, même si personne n'y a encore rien noté.
 const allPlaces = computed(() => {
   const home = places.value.find((p) => p.home && p.place === 'Chez moi') ?? { id: 'home', place: 'Chez moi', home: true, private: false, mine: true }
-  return [home, ...places.value.filter((p) => p !== home)]
+  const generics = GENERIC_PLACES.map((g) => places.value.find((p) => genericOf(p) === g) ?? { id: `g:${g.name}`, place: g.name, generic: true, private: false })
+  return [home, ...places.value.filter((p) => p !== home && !genericOf(p)), ...generics]
 })
 const placeChips = computed(() => {
   const q = norm(place.value.trim())
   const picked = allPlaces.value.find((p) => norm(p.place) === q)
   if (picked) return [picked]
   if (!q) {
-    const mine = allPlaces.value.filter((p) => p.mine)
-    return (mine.length > 1 ? mine : allPlaces.value).slice(0, 8)
+    const mine = allPlaces.value.filter((p) => p.mine && !genericOf(p))
+    return (mine.length > 1 ? mine : allPlaces.value.filter((p) => !genericOf(p))).slice(0, 8)
   }
   return allPlaces.value.filter((p) => norm(p.place).includes(q)).slice(0, 8)
 })
+const genericChips = computed(() => (place.value.trim() ? [] : allPlaces.value.filter(genericOf)))
+// La puce choisie (si le texte n'a pas changé depuis) : le serveur reprend ce lieu-là plutôt que de le chercher par son
+// nom (« Chez Max et Léa », un logis au nom libre, le lieu privé d'un pote…)
+const placeId = () => allPlaces.value.find((p) => p.place === place.value.trim() && typeof p.id === 'number')?.id ?? null
 function pickPlace(p) {
   if (place.value === p.place) return (place.value = '')
   place.value = p.place
   placePrivate.value = !!p.private
 }
+const chipIcon = (p) => (p.home || genericOf(p) ? placeIcon(p) : null)
 
 function choose(d) {
   sel.value = { name: d.name, cat: d.cat, cl: d.cl, abv: d.abv, caffeine: d.caffeine, product_id: d.product_id ?? null, product_photo_key: d.product_photo_key ?? null, my_cl: d.my_cl ?? null, default_cl: d.default_cl ?? null, mode: 'product' }
@@ -212,7 +219,7 @@ async function save() {
   if (!valid.value || busy.value) return
   busy.value = true
   error.value = ''
-  const extra = { day: day.value, rating: rating.value, review: review.value, place: place.value, place_private: placePrivate.value }
+  const extra = { day: day.value, rating: rating.value, review: review.value, place: place.value, place_id: placeId(), place_private: placePrivate.value }
   try {
     if (edit) {
       const body = { ...extra }
@@ -522,10 +529,21 @@ async function remove() {
                 :class="place === p.place ? 'bg-ink text-paper' : 'bg-raised text-muted hover:text-ink'"
                 @click="pickPlace(p)"
               >
-                <Icon v-if="p.home || isWorkPlace(p)" :name="placeIcon(p)" class="text-xs" /><Icon v-if="p.private" name="lock" class="text-xs" /> {{ p.place }}
+                <Icon v-if="chipIcon(p)" :name="chipIcon(p)" class="text-xs" /><Icon v-if="p.private" name="lock" class="text-xs" /> {{ p.place }}
               </button>
             </div>
-            <label v-if="!newPlace && place.trim()" class="mt-2 flex items-center gap-2 text-sm text-muted">
+            <div v-if="!newPlace && genericChips.length" class="mt-1.5 flex flex-wrap gap-1.5">
+              <button
+                v-for="p in genericChips"
+                :key="p.id"
+                type="button"
+                class="rounded-full border border-white/10 px-2.5 py-0.5 text-xs font-medium text-muted hover:text-ink"
+                @click="pickPlace(p)"
+              >
+                <Icon :name="chipIcon(p)" /> {{ p.place }}
+              </button>
+            </div>
+            <label v-if="!newPlace && place.trim() && !genericOf({ place })" class="mt-2 flex items-center gap-2 text-sm text-muted">
               <input v-model="placePrivate" type="checkbox" class="h-4 w-4 accent-[#d4bc35]" />
               <Icon name="lock" /> Lieu privé : visible seulement par toi et ta bande (jamais par la bande ouverte à tous)
             </label>

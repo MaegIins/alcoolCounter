@@ -4,7 +4,8 @@ import { placeIcon } from '../utils.js'
 // est connue), qui l'a ajouté, s'il est privé, les chiffres, ce qu'on y boit, qui y boit, les dernières consos.
 import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import { api, catOf, num, dayLabel, photoUrl } from '../api'
-import { ui, goBack, openUser, openProduct, openLog } from '../nav'
+import { ui, goBack, openUser, openProduct, openLog, bump } from '../nav'
+import { toast, ask } from '../juice'
 import Avatar from './Avatar.vue'
 import Poster from './Poster.vue'
 import Stars from './Stars.vue'
@@ -39,8 +40,9 @@ const hasPos = computed(() => p.value?.lat != null && p.value?.lng != null)
 const mapPlaces = computed(() => (p.value ? [p.value, ...nearby.value.filter((x) => x.id !== p.value.id)] : []))
 const osm = computed(() => (hasPos.value ? `https://www.openstreetmap.org/?mlat=${p.value.lat}&mlon=${p.value.lng}#map=17/${p.value.lat}/${p.value.lng}` : ''))
 // Modifier : le créateur ; compléter : les autres, tant qu'il manque quelque chose (pas sur un « Chez X »)
-const missing = computed(() => p.value && !p.value.home && (!hasPos.value || !p.value.address || !p.value.description || !p.value.photo_key))
-const canEdit = computed(() => p.value && (p.value.mine || props.me.is_admin || missing.value))
+// (un lieu générique, « Dans la rue »… : le même pour tous, pas de position ; seul un admin y touche)
+const missing = computed(() => p.value && !p.value.home && !p.value.generic && (!hasPos.value || !p.value.address || !p.value.description || !p.value.photo_key))
+const canEdit = computed(() => p.value && (props.me.is_admin || (!p.value.generic && (p.value.mine || missing.value))))
 const zoom = ref(false)
 const descOpen = ref(false)
 const visibility = computed(() => {
@@ -52,6 +54,50 @@ const visibility = computed(() => {
 })
 // « ＋ J'y bois un verre » : le + avec ce lieu déjà rempli
 const drinkHere = () => openLog({ place: p.value.name })
+
+// --- Logis : un chez-soi à plusieurs (ses habitants l'invitent, en voient les invitations, peuvent en partir) --------
+const hh = computed(() => p.value?.household ?? null)
+const others = computed(() => hh.value?.members.filter((m) => m.id !== props.me.id) ?? [])
+const names = (list) => (list.length < 2 ? list.map((u) => u.name).join('') : `${list.slice(0, -1).map((u) => u.name).join(', ')} et ${list.at(-1).name}`)
+const inviteName = ref('')
+const homeBusy = ref(false)
+async function homeCall(fn) {
+  if (homeBusy.value) return
+  homeBusy.value = true
+  try {
+    await fn()
+  } catch (e) {
+    toast(e.message)
+  } finally {
+    homeBusy.value = false
+  }
+}
+const invite = () => homeCall(async () => {
+  const name = inviteName.value.trim()
+  if (!name) return
+  const r = await api('/home/invites', { method: 'POST', body: { name } })
+  if (!hh.value.invites.some((u) => u.id === r.invite.id)) hh.value.invites.push(r.invite)
+  inviteName.value = ''
+  toast(`Invitation envoyée à ${r.invite.name}`)
+})
+const cancelInvite = (u) => homeCall(async () => {
+  await api(`/home/invites/${u.id}`, { method: 'DELETE' })
+  hh.value.invites = hh.value.invites.filter((x) => x.id !== u.id)
+})
+async function leave() {
+  const ok = await ask({
+    icon: 'fa-door-open',
+    title: 'Quitter ce logis ?',
+    message: `Tes verres notés ici y restent (chez ${names(others.value)}). Ton prochain « Chez moi » sera un nouveau lieu, rien qu'à toi.`,
+    confirm: 'Je déménage',
+    danger: true,
+  })
+  if (ok) homeCall(async () => {
+    await api('/home/leave', { method: 'POST' })
+    toast('Tu as quitté le logis')
+    bump()
+  })
+}
 </script>
 
 <template>
@@ -75,8 +121,15 @@ const drinkHere = () => openLog({ place: p.value.name })
           <p class="mt-1 text-sm text-muted">
             <Icon :name="p.private ? 'lock' : 'fa-globe'" /> {{ visibility }}
           </p>
-          <p v-if="p.owner" class="text-sm text-muted">
-            Chez <button class="font-semibold text-ink hover:text-hi hover:underline" @click="openUser(p.owner.id)">{{ p.owner.id === me.id ? 'toi' : p.owner.name }}</button>
+          <p v-if="hh?.members.length" class="text-sm text-muted">
+            Chez
+            <template v-for="(u, i) in hh.members" :key="u.id">
+              <template v-if="i">{{ i === hh.members.length - 1 ? ' et ' : ', ' }}</template>
+              <button class="font-semibold text-ink hover:text-hi hover:underline" @click="openUser(u.id)">{{ u.id === me.id ? 'toi' : u.name }}</button>
+            </template>
+          </p>
+          <p v-else-if="p.owner" class="text-sm text-muted">
+            Ancien chez-soi de <button class="font-semibold text-ink hover:text-hi hover:underline" @click="openUser(p.owner.id)">{{ p.owner.id === me.id ? 'toi' : p.owner.name }}</button>
           </p>
           <p v-else-if="p.creator" class="text-xs text-faint">Ajouté par {{ p.mine ? 'toi' : p.creator }}</p>
           <p v-if="p.address" class="mt-1 text-sm">
@@ -116,6 +169,9 @@ const drinkHere = () => openLog({ place: p.value.name })
             <Icon name="fa-map-location-dot" /> Ouvrir dans OpenStreetMap
           </a>
         </div>
+        <p v-else-if="p.generic" class="rounded-xl bg-white/5 px-4 py-3 text-sm text-muted">
+          <Icon :name="placeIcon(p)" /> Lieu générique : pas un endroit précis, le même pour tout le monde. Il ne compte pas pour les compagnons de verre.
+        </p>
         <p v-else class="rounded-xl bg-white/5 px-4 py-3 text-sm text-muted">
           <Icon name="fa-map-location-dot" /> Pas encore de position.
           <button v-if="canEdit" class="font-semibold text-hi hover:underline" @click="editing = true">L'ajouter</button>
@@ -130,6 +186,30 @@ const drinkHere = () => openLog({ place: p.value.name })
         </button>
       </div>
       <PlaceEditForm v-if="editing" class="mt-4" :place="p" :me="me" :groups="groups" @done="editing = false" />
+
+      <!-- Le logis (pour ses habitants) -->
+      <section v-if="hh?.lives" class="box mt-6 p-4">
+        <h2 class="text-lg font-bold"><Icon name="fa-house-user" class="text-hi" /> {{ others.length ? 'Votre logis' : 'Ton chez-toi' }}</h2>
+        <p class="mt-1 text-sm text-muted">
+          {{ others.length
+            ? `Tu y habites avec ${names(others)} : chacun le voit « Chez moi », et les autres n'ont qu'un seul lieu à choisir.`
+            : 'Tu vis avec des gens qui ont l’appli ? Invite-les : votre chez-vous devient un seul lieu, « Chez moi » pour chacun.' }}
+        </p>
+        <ul v-if="hh.invites.length" class="mt-3 space-y-1.5">
+          <li v-for="u in hh.invites" :key="u.id" class="flex items-center gap-2.5 text-sm">
+            <Avatar :user="u" :color="colors[u.id]" :size="28" />
+            <span class="min-w-0 flex-1 truncate"><b>{{ u.name }}</b> <span class="text-muted">· invitation en attente</span></span>
+            <button class="font-semibold text-muted hover:text-alert" :disabled="homeBusy" @click="cancelInvite(u)">Annuler</button>
+          </li>
+        </ul>
+        <form class="mt-3 flex gap-2" @submit.prevent="invite">
+          <input v-model="inviteName" maxlength="20" placeholder="Son pseudo" aria-label="Pseudo de la personne à inviter" class="field min-w-0 flex-1 px-3.5 py-2 text-base" />
+          <button class="btn btn-hi px-4 py-2 font-bold" :disabled="homeBusy || !inviteName.trim()"><Icon name="fa-user-plus" /> Inviter</button>
+        </form>
+        <button v-if="others.length" class="mt-3 text-sm font-semibold text-muted hover:text-alert" :disabled="homeBusy" @click="leave">
+          <Icon name="door" /> Quitter ce logis
+        </button>
+      </section>
 
       <!-- Chiffres -->
       <section class="mt-8 grid grid-cols-4 gap-2 text-center">

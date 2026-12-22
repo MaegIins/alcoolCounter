@@ -1,6 +1,7 @@
 <script setup>
 // Modifier un lieu (partagé par La carte › Lieux et la page d'un lieu), ou en créer un (place sans id).
-// Le créateur (ou un admin) : nom (pas pour un « Chez moi »), position, visibilité.
+// Le créateur (ou un admin ; un chez-soi : ses habitants) : nom, position, visibilité. Un chez-soi a un nom facultatif
+// (vide = « Chez <pseudos> » pour les autres).
 // Les autres : seulement compléter ce qui manque (position, adresse, description, photo).
 import { ref, computed } from 'vue'
 import { api, photoUrl } from '../api'
@@ -22,7 +23,7 @@ const emit = defineEmits(['done'])
 const isNew = props.place.id == null
 const owner = isNew || props.place.mine || props.me.is_admin
 const e = ref({
-  name: props.place.name,
+  name: props.place.home ? props.place.household?.custom_name ?? '' : props.place.name,
   private: props.place.private,
   groups: props.place.groups.map((g) => g.id),
   lat: props.place.lat ?? '',
@@ -69,7 +70,7 @@ async function save() {
   const photo = v.photo !== undefined ? { photo: v.photo } : {}
   const body = owner
     ? {
-        ...(props.place.home ? {} : { name: v.name }),
+        name: v.name,
         private: v.private,
         groups: v.private ? v.groups.filter((id) => privateGroups.value.some((g) => g.id === id)) : [],
         ...coords,
@@ -105,6 +106,11 @@ async function save() {
     <label v-if="owner && !place.home" class="block">
       <span class="kicker">Nom</span>
       <input v-model="e.name" maxlength="60" :required="asForm" class="field mt-1 w-full px-3.5 py-2 text-base" />
+    </label>
+    <label v-else-if="owner" class="block">
+      <span class="kicker">Nom vu par les autres</span>
+      <input v-model="e.name" maxlength="60" placeholder="La coloc, Le QG… (facultatif)" class="field mt-1 w-full px-3.5 py-2 text-base" />
+      <span class="mt-1 block text-xs text-faint">Vide : « Chez » suivi de vos pseudos. Toi, tu le vois toujours « Chez moi ».</span>
     </label>
     <label v-if="can('address')" class="block">
       <span class="kicker">Adresse</span>

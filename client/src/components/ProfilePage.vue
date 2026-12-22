@@ -3,7 +3,7 @@ import { ref, computed, watch } from 'vue'
 import { api, resizeImage, today, addDays } from '../api'
 import { pauseOf, pauseState, daysBetween, prettyDate } from '../pause'
 import { ask, toast } from '../juice'
-import { bump, go } from '../nav'
+import { bump, go, openPlace } from '../nav'
 import { hasNews } from '../changelog'
 import Avatar from './Avatar.vue'
 import GroupsPanel from './GroupsPanel.vue'
@@ -14,6 +14,9 @@ import PushCard from './PushCard.vue'
 
 const props = defineProps({ me: Object, color: String, groups: Array })
 const emit = defineEmits(['update', 'back', 'groups', 'deleted'])
+
+// Mon chez-moi : sa page (le serveur le crée s'il n'existe pas encore), d'où on invite ses colocs dans le logis
+const openHome = () => api('/home', { method: 'POST' }).then((r) => openPlace(r.place_id)).catch((e) => toast(e.message))
 
 const fileInput = ref(null)
 const avatarMsg = ref({})
@@ -202,6 +205,15 @@ async function deleteAccount() {
       <h3 class="mb-3 text-lg font-bold">Mes bandes</h3>
       <GroupsPanel :groups="groups" :me="me" @changed="emit('groups')" />
     </section>
+
+    <button class="box lift flex w-full items-center gap-3 p-5 text-left" @click="openHome">
+      <Icon name="fa-house-user" class="text-hi" :size="20" />
+      <span class="min-w-0 flex-1">
+        <span class="block font-bold">Mon chez-moi</span>
+        <span class="block text-sm text-muted">Tu vis avec des gens qui ont l’appli ? Faites-en un seul logis</span>
+      </span>
+      <Icon name="more" class="text-muted" />
+    </button>
 
     <button class="box lift flex w-full items-center gap-3 p-5 text-left" @click="go('nouveautes')">
       <Icon name="fa-wand-magic-sparkles" class="text-hi" :size="20" />

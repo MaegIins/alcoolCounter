@@ -64,10 +64,20 @@ export const CAFFEINE_DAY = 400
 export const MAX_CAFFEINE = 1000
 
 // Même identité qu'une boisson habituelle côté serveur : nom + catégorie + volume + degré
-// Icône d'un lieu : maison pour un chez-soi, mallette pour « Au travail » (lieu générique : le boulot de chacun),
-// cadenas pour un lieu privé, épingle sinon. Le nom est dans `name` ou `place` selon l'endroit de l'API.
-export const isWorkPlace = (p) => /^au travail$/i.test(String(p?.name ?? p?.place ?? '').trim())
-export const placeIcon = (p, lock = 'lock') => (p.home ? 'fa-house' : isWorkPlace(p) ? 'fa-briefcase' : p.private ? lock : 'fa-location-dot')
+// Lieux génériques : pas un endroit précis mais une situation, un seul lieu commun par nom (même liste côté serveur).
+export const GENERIC_PLACES = [
+  { name: 'Au travail', icon: 'fa-briefcase' },
+  { name: 'Dans la rue', icon: 'fa-road' },
+  { name: 'En manif', icon: 'fa-bullhorn' },
+  { name: 'En voyage', icon: 'fa-train' },
+  { name: 'En concert', icon: 'fa-guitar' },
+  { name: 'En festival', icon: 'fa-campground' },
+]
+const foldName = (s) => String(s ?? '').trim().normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+/** Le lieu générique d'un lieu (le nom est dans `name` ou `place` selon l'endroit de l'API), ou undefined */
+export const genericOf = (p) => (p?.home ? undefined : GENERIC_PLACES.find((g) => foldName(g.name) === foldName(p?.name ?? p?.place)))
+// Icône d'un lieu : maison pour un chez-soi, la sienne pour un lieu générique, cadenas pour un lieu privé, épingle sinon
+export const placeIcon = (p, lock = 'lock') => (p.home ? 'fa-house' : genericOf(p)?.icon ?? (p.private ? lock : 'fa-location-dot'))
 export const drinkId = (d) => `${d.name}|${d.cat}|${d.cl}|${d.abv}`
 export const SUSPECT_UNITS = 30
 export const MAX_CL = 200

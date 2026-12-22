@@ -633,6 +633,87 @@ describe('badges', () => {
   })
 })
 
+describe('logis (un chez-soi à plusieurs)', () => {
+  const placeOf = async (token, id) => (await s.call('GET', '/places', { token })).body.find((p) => p.id === id)
+  const notifsOf = async (token) => (await s.call('GET', '/notifications', { token })).body.items
+
+  test('invitation, fusion des verres, un seul lieu pour les visiteurs, nom, départ', async () => {
+    const a = await s.register('Alice')
+    const b = await s.register('Bob')
+    const c = await s.register('Carol')
+    const home = (await s.drink(a.token, '2026-11-01', { place: 'Chez moi' })).body.place_id
+    const bobOld = (await s.drink(b.token, '2026-11-01', { place: 'Chez moi' })).body
+    const carolAtBob = (await s.drink(c.token, '2026-11-01', { place: 'Chez Bob' })).body
+    assert.equal(carolAtBob.place_id, bobOld.place_id)
+
+    // Alice invite Bob : il a une notif (avec ses 2 verres « Chez moi » à fusionner) et accepte en fusionnant
+    assert.equal((await s.call('POST', '/home/invites', { token: a.token, body: { name: 'personne' } })).status, 404)
+    assert.equal((await s.call('POST', '/home/invites', { token: a.token, body: { name: 'alice' } })).status, 400)
+    assert.equal((await s.call('POST', '/home/invites', { token: a.token, body: { name: 'bob' } })).body.place_id, home)
+    const inv = (await notifsOf(b.token)).find((n) => n.kind === 'home_invite')
+    assert.deepEqual([inv.actor_id, inv.detail, inv.home_drinks], [a.id, 'Chez Alice', 2])
+    assert.equal((await s.call('POST', `/home/invites/from/${a.id}/accept`, { token: b.token, body: { merge: true } })).body.place_id, home)
+    assert.equal((await notifsOf(b.token)).some((n) => n.kind === 'home_invite'), false)
+    assert.ok((await notifsOf(a.token)).some((n) => n.kind === 'home_accept' && n.actor_id === b.id))
+    assert.equal((await s.call('POST', `/home/invites/from/${a.id}/accept`, { token: b.token, body: {} })).status, 404) // déjà utilisée
+
+    // Les verres d'avant (de Bob et de son invitée) sont au logis ; chacun des deux le voit « Chez moi »
+    const logOf = async (token, id) => (await s.call('GET', `/drinks/${id}`, { token })).body
+    assert.deepEqual([(await logOf(b.token, bobOld.id)).place_id, (await logOf(b.token, bobOld.id)).place], [home, 'Chez moi'])
+    assert.equal((await logOf(c.token, carolAtBob.id)).place, 'Chez Alice et Bob')
+    // Carol : un seul lieu, qu'elle tape « Chez Bob », « Chez Alice » ou choisisse la puce « Chez Alice et Bob »
+    for (const place of ['Chez Bob', 'chez alice']) assert.equal((await s.drink(c.token, '2026-11-02', { place })).body.place_id, home)
+    assert.equal((await s.drink(c.token, '2026-11-02', { place: 'Chez Alice et Bob', place_id: home })).body.place_id, home)
+    assert.deepEqual((await s.call('GET', '/drinks/places', { token: c.token })).body.filter((p) => p.home).map((p) => p.place), ['Chez Alice et Bob'])
+
+    // Page du lieu : les habitants ; la position est montrée à Bob aussi, qui peut le modifier
+    const page = (await s.call('GET', `/places/${home}`, { token: b.token })).body
+    assert.deepEqual([page.household.members.map((m) => m.name), page.household.lives, page.mine], [['Alice', 'Bob'], true, true])
+    assert.equal((await s.call('GET', `/places/${home}`, { token: c.token })).body.household.invites, undefined)
+    assert.equal((await s.call('PATCH', `/places/${home}`, { token: b.token, body: { lat: 45.7, lng: 4.8, name: 'La coloc' } })).status, 200)
+    assert.deepEqual([(await placeOf(a.token, home)).lat, (await placeOf(c.token, home)).lat], [45.7, null])
+    assert.equal((await placeOf(c.token, home)).name, 'La coloc')
+    assert.equal((await s.call('GET', `/places/${home}`, { token: a.token })).body.household.custom_name, 'La coloc')
+
+    // Alice déménage : le logis reste à Bob (avec ses verres à elle), son prochain « Chez moi » est un nouveau lieu
+    assert.equal((await s.call('POST', '/home/leave', { token: a.token })).status, 200)
+    assert.equal((await s.call('POST', '/home/leave', { token: b.token })).status, 400) // seul : rien à quitter
+    const aNew = (await s.drink(a.token, '2026-11-03', { place: 'Chez moi' })).body.place_id
+    assert.notEqual(aNew, home)
+    await s.call('PATCH', `/places/${home}`, { token: b.token, body: { name: '' } })
+    assert.equal((await placeOf(a.token, home)).name, 'Chez Bob')
+    assert.equal((await s.call('PATCH', `/places/${home}`, { token: a.token, body: { name: 'Chez moi' } })).status, 403)
+  })
+
+  test('sans fusion : l’ancien chez-soi garde son historique ; refuser, annuler, compte supprimé', async () => {
+    const a = await s.register('Alice')
+    const b = await s.register('Bob')
+    const c = await s.register('Carol')
+    const d = await s.register('Dan')
+    const danOld = (await s.drink(d.token, '2026-11-01', { place: 'Chez moi' })).body.place_id
+    // Inviter sans avoir encore de chez-soi : il est créé
+    const home = (await s.call('POST', '/home/invites', { token: a.token, body: { name: 'Dan' } })).body.place_id
+    await s.call('POST', `/home/invites/from/${a.id}/accept`, { token: d.token, body: { merge: false } })
+    assert.equal((await placeOf(d.token, danOld)).name, 'Mon ancien chez-moi')
+    assert.equal((await placeOf(c.token, danOld)).name, 'Ancien chez Dan')
+    assert.equal((await s.drink(d.token, '2026-11-02', { place: 'Chez moi' })).body.place_id, home)
+
+    // Bob refuse ; Carol voit son invitation annulée par Dan (un autre habitant)
+    await s.call('POST', '/home/invites', { token: a.token, body: { name: 'Bob' } })
+    assert.equal((await s.call('DELETE', `/home/invites/from/${a.id}`, { token: b.token })).status, 200)
+    assert.equal((await s.call('POST', `/home/invites/from/${a.id}/accept`, { token: b.token, body: {} })).status, 404)
+    await s.call('POST', '/home/invites', { token: a.token, body: { name: 'Carol' } })
+    assert.deepEqual((await s.call('GET', `/places/${home}`, { token: d.token })).body.household.invites.map((u) => u.name), ['Carol'])
+    assert.equal((await s.call('DELETE', `/home/invites/${c.id}`, { token: d.token })).status, 200)
+    assert.equal((await notifsOf(c.token)).some((n) => n.kind === 'home_invite'), false)
+
+    // Alice (qui l'a ouvert) supprime son compte : le logis reste à Dan
+    await s.call('DELETE', '/me', { token: a.token, body: { pin: '123456' } })
+    assert.equal((await placeOf(d.token, home)).name, 'Chez moi')
+    assert.equal((await placeOf(c.token, home)).name, 'Chez Dan')
+  })
+})
+
 describe('modifier un produit', () => {
   test('auteur seulement (le patron de la bande non) ; doublon refusé', async () => {
     const owner = await s.register('Patron') // crée la bande de test
@@ -1266,14 +1347,34 @@ describe('chez moi', () => {
     const of = async (t) => (await s.call('GET', '/places', { token: t })).body.find((p) => p.id === id)
     assert.deepEqual([(await of(a.token)).name, (await of(a.token)).lat], ['Chez moi', 48.1])
     assert.deepEqual([(await of(b.token)).name, (await of(b.token)).lat, (await of(b.token)).lng], ['Chez Alice', null, null])
-    // Pas renommable ; « Chez moi » réservé pour les autres lieux
-    assert.equal((await s.call('PATCH', `/places/${id}`, { token: a.token, body: { name: 'Mon appart' } })).status, 400)
+    // Un nom libre, vu par les autres (ses habitants voient toujours « Chez moi ») ; vide = automatique.
+    // Pas de « Chez <quelqu'un> » inventé ; Bob ne peut pas le renommer ; « Chez moi » réservé pour les autres lieux
+    assert.equal((await s.call('PATCH', `/places/${id}`, { token: a.token, body: { name: 'Chez Bob' } })).status, 400)
+    assert.equal((await s.call('PATCH', `/places/${id}`, { token: b.token, body: { name: 'Squat' } })).status, 403)
+    assert.equal((await s.call('PATCH', `/places/${id}`, { token: a.token, body: { name: 'Mon appart' } })).status, 200)
+    assert.deepEqual([(await of(a.token)).name, (await of(b.token)).name], ['Chez moi', 'Mon appart'])
+    assert.equal((await s.call('PATCH', `/places/${id}`, { token: a.token, body: { name: '' } })).status, 200)
+    assert.equal((await of(b.token)).name, 'Chez Alice')
     await s.drink(a.token, '2026-11-02', { place: 'Le Rade' })
     const rade = (await s.call('GET', '/places', { token: a.token })).body.find((p) => p.name === 'Le Rade')
     assert.equal((await s.call('PATCH', `/places/${rade.id}`, { token: a.token, body: { name: 'Chez moi' } })).status, 400)
     // Le libellé suit le pseudo
     await s.call('PATCH', '/me', { token: a.token, body: { name: 'Alicia' } })
     assert.equal((await of(b.token)).name, 'Chez Alicia')
+  })
+
+  test('lieux génériques : un seul lieu public par nom, pas modifiable, pas de compagnons de verre', async () => {
+    const a = await s.register('Alice')
+    const b = await s.register('Bob')
+    const ra = await s.drink(a.token, '2026-11-01', { place: 'en manif', place_private: true })
+    const rb = await s.drink(b.token, '2026-11-01', { place: 'EN MANIF' })
+    assert.equal(ra.body.place_id, rb.body.place_id)
+    assert.equal(ra.body.place, 'En manif')
+    const sugg = (await s.call('GET', '/drinks/places', { token: b.token })).body
+    assert.deepEqual(sugg.map((p) => [p.place, p.generic, p.private]), [['En manif', true, 0]])
+    assert.equal((await s.call('PATCH', `/places/${ra.body.place_id}`, { token: a.token, body: { lat: 48, lng: 2 } })).status, 403)
+    assert.equal((await s.call('POST', '/places', { token: a.token, body: { name: 'Dans la rue' } })).status, 400)
+    assert.deepEqual((await s.call('GET', `/users/${a.id}/insights`, { token: b.token })).body.buddies, [])
   })
 
   test('migration : un lieu « Chez moi » créé à la main devient le chez-soi de son créateur', () => {

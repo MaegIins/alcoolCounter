@@ -56,6 +56,11 @@ export const cafOfGlass = (prod, cl) =>
   CAF_FIXED.includes(prod.cat) || !(Number(cl) > 0) || !(prod.cl > 0) ? prod.caffeine : Math.min(MAX_CAFFEINE, (prod.caffeine * Number(cl)) / prod.cl)
 export const SUSPECT_UNITS = 30 // au-delà : badge « suspect » (on ne bloque pas, on affiche)
 export const EXTRAS = ['eau', 'clope'] // comptés à part, hors score
+// Lieux génériques : pas un endroit précis mais une situation (le boulot de chacun, la rue, une manif…).
+// Un seul lieu public par nom, partagé par tous ; pas de position, pas de compagnons de verre. Même liste côté client.
+export const GENERIC_PLACES = ['Au travail', 'Dans la rue', 'En manif', 'En voyage', 'En concert', 'En festival']
+/** Nom canonique d'un lieu générique (insensible à la casse et aux accents), ou null */
+export const genericPlace = (name) => GENERIC_PLACES.find((g) => fold(g) === fold(String(name ?? '').trim())) ?? null
 // Code de bande : 6 caractères sans ambiguïté (pas de 0/O, 1/I/L)
 /**
  * Fusionne la fiche `dupId` dans `keepId` puis la supprime : verres, favoris, « déjà bue », tops suivent ;
@@ -428,11 +433,30 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Fiche d'un lieu : photo, description, adresse (toutes facultatives)
   addCols('places', [['photo', 'TEXT'], ['photo_key', 'TEXT'], ['description', 'TEXT'], ['address', 'TEXT']])
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS places_photo_key ON places(photo_key)')
+  // Logis : un chez-soi à plusieurs (colocs, couple). home_of = qui l'a ouvert (passe à un autre habitant s'il part) ;
+  // home_members = qui y habite (un seul chez-soi par personne). Un chez-soi sans habitant est un ancien chez-soi
+  // (on a rejoint un logis sans y fusionner ses verres) : il garde son historique.
+  const homeMembersNew = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'home_members'").get()
   db.exec(`
     DROP INDEX IF EXISTS places_scope;
-    CREATE UNIQUE INDEX IF NOT EXISTS places_scope2 ON places(name COLLATE NOCASE,
-      (CASE WHEN home_of IS NOT NULL THEN -home_of WHEN private THEN created_by ELSE 0 END));
-    CREATE UNIQUE INDEX IF NOT EXISTS places_home ON places(home_of) WHERE home_of IS NOT NULL;
+    DROP INDEX IF EXISTS places_scope2;
+    DROP INDEX IF EXISTS places_home;
+    CREATE UNIQUE INDEX IF NOT EXISTS places_scope3 ON places(name COLLATE NOCASE,
+      (CASE WHEN home_of IS NOT NULL THEN -id WHEN private THEN created_by ELSE 0 END));
+    CREATE TABLE IF NOT EXISTS home_members (
+      place_id INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (place_id, user_id)
+    );
+    -- Invitations à rejoindre un logis (by_id : l'habitant qui invite)
+    CREATE TABLE IF NOT EXISTS home_invites (
+      place_id INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      by_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      at INTEGER NOT NULL,
+      PRIMARY KEY (place_id, user_id)
+    );
   `)
   // Migration : les lieux « Chez moi » créés à la main deviennent le chez-soi de leur créateur (un par personne)
   for (const r of db.prepare(`SELECT id, created_by FROM places WHERE home_of IS NULL AND created_by IS NOT NULL
@@ -441,6 +465,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       db.prepare("UPDATE places SET home_of = created_by, name = 'Chez moi' WHERE id = ?").run(r.id)
     }
   }
+  // Table nouvelle : chaque chez-soi existant a son propriétaire pour seul habitant (une fois : après, on peut en partir)
+  if (homeMembersNew) db.exec('INSERT OR IGNORE INTO home_members (place_id, user_id, joined_at) SELECT id, home_of, created_at FROM places WHERE home_of IS NOT NULL')
   addCols('products', [['photo', 'TEXT'], ['photo_key', 'TEXT'], ['maker', 'TEXT'], ['origin', 'TEXT'], ['style', 'TEXT'], ['description', 'TEXT']])
   db.exec(`
     CREATE INDEX IF NOT EXISTS drinks_at ON drinks(at);
@@ -673,20 +699,37 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Lieux privés : visibles par leur créateur et les membres des bandes autorisées. `viewer` = qui fait la requête
   // (fixé par auth ; les requêtes SQLite sont synchrones, donc pas de mélange entre deux requêtes HTTP).
   let viewer = 0
-  const canSeePlace = db.prepare(`SELECT 1 FROM places pl WHERE pl.id = ? AND (pl.private = 0 OR pl.created_by = ? OR EXISTS (
-    SELECT 1 FROM place_groups pg JOIN group_members gm ON gm.group_id = pg.group_id WHERE pg.place_id = pl.id AND gm.user_id = ?))`)
+  // (un logis privé : aussi tous ses habitants)
+  const canSeePlaceStmt = db.prepare(`SELECT 1 FROM places pl WHERE pl.id = :id AND (pl.private = 0 OR pl.created_by = :u
+    OR EXISTS (SELECT 1 FROM home_members hm WHERE hm.place_id = pl.id AND hm.user_id = :u)
+    OR EXISTS (SELECT 1 FROM place_groups pg JOIN group_members gm ON gm.group_id = pg.group_id WHERE pg.place_id = pl.id AND gm.user_id = :u))`)
+  const canSeePlace = { get: (id, u) => canSeePlaceStmt.get({ id, u }) }
   const lastCl = db.prepare('SELECT cl FROM drinks WHERE product_id = ? AND user_id = ? ORDER BY at DESC, id DESC LIMIT 1')
   db.function('my_cl', (pid) => lastCl.get(pid, viewer)?.cl ?? null)
   db.function('viewer_id', () => viewer)
   db.function('place_visible', (id) => (id != null && canSeePlace.get(id, viewer, viewer) ? 1 : 0))
-  // Nom affiché d'un lieu : « Chez moi » pour mon chez-moi, « Chez <pseudo> » pour celui des autres
+  // Nom affiché d'un lieu. Un chez-soi : « Chez moi » pour ses habitants ; pour les autres, son nom s'il en a un
+  // (« La coloc »), sinon « Chez Max », « Chez Max et Léa », « Chez Max, Léa et Tom » (suit les pseudos).
+  // Sans habitant (ancien chez-soi) : « Mon ancien chez-moi » / « Ancien chez Max ».
   const placeRow = db.prepare('SELECT pl.name, pl.home_of, u.name AS owner FROM places pl LEFT JOIN users u ON u.id = pl.home_of WHERE pl.id = ?')
-  db.function('place_label', (id) => {
+  const homeMembers = db.prepare('SELECT u.id, u.name, u.avatar_v FROM home_members hm JOIN users u ON u.id = hm.user_id WHERE hm.place_id = ? ORDER BY hm.joined_at, u.id')
+  const andList = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} et ${names.at(-1)}`)
+  const labelOf = (id, who) => {
     const r = id == null ? null : placeRow.get(id)
     if (!r) return null
     if (r.home_of == null) return r.name
-    return r.home_of === viewer ? 'Chez moi' : `Chez ${r.owner}`
-  })
+    const members = homeMembers.all(id)
+    if (members.some((m) => m.id === who)) return 'Chez moi'
+    if (!/^chez moi$/i.test(r.name)) return r.name
+    if (!members.length) return r.home_of === who ? 'Mon ancien chez-moi' : `Ancien chez ${r.owner}`
+    return `Chez ${andList(members.map((m) => m.name))}`
+  }
+  db.function('place_label', (id) => labelOf(id, viewer))
+  // J'y habite (sa position et son adresse ne sont montrées qu'à ses habitants)
+  const livesIn = db.prepare('SELECT 1 FROM home_members WHERE place_id = ? AND user_id = ?')
+  db.function('my_home', (id) => (id != null && livesIn.get(id, viewer) ? 1 : 0))
+  // Mon chez-soi (id), ou undefined
+  const homeOf = (userId) => db.prepare('SELECT place_id FROM home_members WHERE user_id = ?').get(userId)?.place_id
 
   const auth = (req, res, next) => {
     const token = bearer(req)
@@ -832,6 +875,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     like: 'a liké ta conso', comment: 'a commenté ta conso', reply: 'a aussi commenté', comment_like: 'a liké ton commentaire', follow: 'te suit',
     follow_request: 'veut te suivre', follow_accept: 'a accepté ta demande d’abonnement',
     admin_edit: 'a corrigé ta conso', admin_delete: 'a supprimé ta conso', pause_broke: 'a craqué 🌱', pause_quit: 'a abandonné sa pause 🌱',
+    home_invite: 't’invite dans son logis 🏠', home_accept: 'a rejoint ton logis 🏠',
   }
   function pushNotif(userId, actorId, kind, drinkId, commentId, detail = null) {
     if (!pushOn || !PUSH_TEXT[kind]) return
@@ -841,7 +885,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     pushTo(userId, {
       title: `${actor} ${PUSH_TEXT[kind]}`,
       body: detail ?? (comment ? (kind === 'comment_like' ? `« ${comment} »` : `${drink ? `${drink} · ` : ''}« ${comment} »`) : drink ?? ''),
-      url: drinkId ? `/conso/${drinkId}` : kind === 'follow_request' || kind === 'admin_delete' ? '/notifs' : `/profil/${actorId}`,
+      url: drinkId ? `/conso/${drinkId}` : ['follow_request', 'admin_delete', 'home_invite'].includes(kind) ? '/notifs' : `/profil/${actorId}`,
       tag: [kind, drinkId, commentId, actorId].join(':'),
     })
   }
@@ -1099,6 +1143,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
         if (next) db.prepare('UPDATE groups SET owner_id = ? WHERE id = ?').run(next.user_id, g.id)
         else db.prepare('DELETE FROM groups WHERE id = ?').run(g.id)
       }
+      // Un logis qu'elle a ouvert reste à ses autres habitants (sinon il partirait avec elle)
+      for (const h of db.prepare('SELECT id FROM places WHERE home_of = ?').all(id)) handOverHome(h.id, id)
       db.prepare('DELETE FROM users WHERE id = ?').run(id)
       db.exec('COMMIT')
     } catch (e) {
@@ -1263,27 +1309,32 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     (SELECT COUNT(*) FROM drink_comments c WHERE c.drink_id = d.id) AS comments,
     (SELECT COUNT(*) FROM drink_likes k WHERE k.drink_id = d.id) AS likes,
     EXISTS (SELECT 1 FROM drink_likes k WHERE k.drink_id = d.id AND k.user_id = viewer_id()) AS liked`
-  // Lieu d'une conso, retrouvé ou créé. Privé : le mien de ce nom (partagé avec la bande donnée) ;
-  // sinon mon lieu privé de ce nom s'il existe, puis le lieu public.
-  const placeIdFor = (name, userId, { priv = false, groupId: gid = null } = {}) => {
+  // Lieu d'une conso, retrouvé ou créé :
+  //  - placeId : la puce choisie dans « Où ? » (si je la vois et que le texte n'a pas été changé depuis) ;
+  //  - un lieu générique (« Dans la rue »…) : toujours le lieu public commun ;
+  //  - « Chez moi » : mon chez-soi (créé au besoin) ; « Chez <pseudo> » : le chez-soi de cette personne, si je le vois ;
+  //  - privé : le mien de ce nom (partagé avec la bande donnée) ; sinon mon lieu privé de ce nom s'il existe, puis le public.
+  const placeIdFor = (name, userId, { priv = false, groupId: gid = null, placeId = null } = {}) => {
     if (!name) return null
+    if (placeId && canSeePlace.get(placeId, viewer) && labelOf(placeId, viewer)?.toLowerCase() === name.toLowerCase()) return placeId
+    const generic = genericPlace(name)
+    if (generic) {
+      db.prepare('INSERT OR IGNORE INTO places (name, private, created_by, created_at) VALUES (?, 0, ?, ?)').run(generic, userId, now())
+      return db.prepare('SELECT id FROM places WHERE name = ? AND private = 0 AND home_of IS NULL').get(generic).id
+    }
     // Un lieu privé n'est jamais partagé avec la bande proposée à tous (n'importe qui peut y entrer)
     const groupId = gid && !isOpenGroup(gid) ? gid : null
-    // « Chez moi » : mon chez-moi (créé au besoin) ; « Chez <pseudo> » : le chez-soi de cette personne, si je le vois
     if (/^chez moi$/i.test(name)) {
-      let home = db.prepare('SELECT id, private FROM places WHERE home_of = ?').get(userId)
-      if (!home) {
-        const id = Number(db.prepare(`INSERT INTO places (name, private, created_by, home_of, created_at) VALUES ('Chez moi', ?, ?, ?, ?)`)
-          .run(priv ? 1 : 0, userId, userId, now()).lastInsertRowid)
-        home = { id, private: priv ? 1 : 0 }
-      }
+      let home = db.prepare('SELECT id, private FROM places WHERE id = ?').get(homeOf(userId) ?? 0)
+      if (!home) home = { id: newHome(userId, priv), private: priv ? 1 : 0 }
       if (home.private && groupId && isMember(groupId, userId)) db.prepare('INSERT OR IGNORE INTO place_groups (place_id, group_id) VALUES (?, ?)').run(home.id, groupId)
       return home.id
     }
     const chez = /^chez (.+)$/i.exec(name)
-    const other = chez && db.prepare('SELECT pl.id FROM places pl JOIN users u ON u.id = pl.home_of WHERE u.name = ? COLLATE NOCASE').get(chez[1].trim())
-    if (other && canSeePlace.get(other.id, userId, userId)) return other.id
-    const mine = db.prepare('SELECT id FROM places WHERE name = ? AND private = 1 AND created_by = ?').get(name, userId)
+    const owner = chez && db.prepare('SELECT id FROM users WHERE name = ? COLLATE NOCASE').get(chez[1].trim())
+    const other = owner && homeOf(owner.id)
+    if (other && canSeePlace.get(other, userId)) return other
+    const mine = db.prepare('SELECT id FROM places WHERE name = ? AND private = 1 AND created_by = ? AND home_of IS NULL').get(name, userId)
     let id = mine?.id
     if (priv && !id) {
       id = Number(db.prepare('INSERT INTO places (name, private, created_by, created_at) VALUES (?, 1, ?, ?)').run(name, userId, now()).lastInsertRowid)
@@ -1291,9 +1342,16 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     if (priv && groupId && isMember(groupId, userId)) db.prepare('INSERT OR IGNORE INTO place_groups (place_id, group_id) VALUES (?, ?)').run(id, groupId)
     if (id) return id
     db.prepare('INSERT OR IGNORE INTO places (name, private, created_by, created_at) VALUES (?, 0, ?, ?)').run(name, userId, now())
-    return db.prepare('SELECT id FROM places WHERE name = ? AND private = 0').get(name).id
+    return db.prepare('SELECT id FROM places WHERE name = ? AND private = 0 AND home_of IS NULL').get(name).id
   }
-  const placeOpts = (req) => ({ priv: req.body.place_private === true, groupId: Number(req.headers['x-group']) || myGroups(req.user.id)[0]?.id || null })
+  // Nouveau chez-soi d'une personne (elle en est la seule habitante)
+  const newHome = (userId, priv = false) => {
+    const id = Number(db.prepare("INSERT INTO places (name, private, created_by, home_of, created_at) VALUES ('Chez moi', ?, ?, ?, ?)")
+      .run(priv ? 1 : 0, userId, userId, now()).lastInsertRowid)
+    db.prepare('INSERT INTO home_members (place_id, user_id, joined_at) VALUES (?, ?, ?)').run(id, userId, now())
+    return id
+  }
+  const placeOpts = (req) => ({ priv: req.body.place_private === true, placeId: Number(req.body.place_id) || null, groupId: Number(req.headers['x-group']) || myGroups(req.user.id)[0]?.id || null })
   // late : notée après coup (pour une autre journée que celle de la saisie) → l'heure `at` n'est pas celle du verre
   const logOut = (r) => ({ ...r, units: round1(unitsOf(r)), late: isLate(r, tz), ...('liked' in r ? { liked: !!r.liked } : {}) })
   const getLog = (id) => db.prepare(`SELECT ${LOG_COLS} FROM drinks d LEFT JOIN products p ON p.id = d.product_id WHERE d.id = ?`).get(id)
@@ -1739,7 +1797,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Jamais pour soi-même ; un like ou un follow refait ne crée pas de doublon (l'ancienne remonte)
   const notify = (userId, actorId, kind, { drinkId = null, commentId = null, detail = null } = {}) => {
     if (!userId || userId === actorId) return
-    if (kind === 'like' || kind === 'follow' || kind === 'comment_like' || kind === 'follow_request' || kind === 'follow_accept') {
+    if (['like', 'follow', 'comment_like', 'follow_request', 'follow_accept', 'home_invite'].includes(kind)) {
       db.prepare('DELETE FROM notifications WHERE user_id = ? AND actor_id = ? AND kind = ? AND drink_id IS ? AND comment_id IS ?')
         .run(userId, actorId, kind, drinkId, commentId)
     }
@@ -1792,8 +1850,12 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       WHERE n.user_id = ? ${before ? 'AND n.id < ?' : ''} ORDER BY n.id DESC LIMIT ?
     `).all(req.user.id, ...(before ? [before] : []), limit + 1)
     const badgeOut = (key) => { const b = BADGE.get(key); return b && { key, icon: b.icon, label: b.label, desc: b.desc } }
+    // Invitation dans un logis : ai-je des verres « Chez moi » à y fusionner (seul habitant de mon chez-soi) ?
+    const home = homeOf(req.user.id)
+    const homeDrinks = home && homeMembers.all(home).length === 1 ? db.prepare('SELECT COUNT(*) AS n FROM drinks WHERE place_id = ?').get(home).n : 0
     const items = rows.slice(0, limit).map(({ badge, ...r }) => ({
       ...r, read: !!r.read, ...(r.kind === 'badge' && { badge: badgeOut(badge) }), ...(r.kind === 'title' && { title: titleOut(badge) }),
+      ...(r.kind === 'home_invite' && { home_drinks: homeDrinks }),
     }))
     res.json({ items, next: rows.length > limit ? items.at(-1).id : null, unread: unread(req.user.id) })
   })
@@ -1950,7 +2012,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       ORDER BY my_last IS NULL, my_last DESC, circle DESC, count DESC, pl.name
       LIMIT 300
     `).all(req.user.id, req.user.id, req.user.id)
-    res.json(rows.map(({ my_last, circle, ...r }) => ({ ...r, home: !!r.home, mine: my_last != null })))
+    res.json(rows.map(({ my_last, circle, ...r }) => ({ ...r, home: !!r.home, generic: !r.home && !!genericPlace(r.place), mine: my_last != null })))
   })
 
   // Tous les lieux, avec leurs coordonnées (vides pour l'instant) et leur fréquentation :
@@ -1958,21 +2020,23 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   const placesOf = (req, { mine = false, id = null } = {}) => {
     const rows = db.prepare(`
       SELECT pl.id, place_label(pl.id) AS name, pl.home_of,
-        -- La position d'un chez-soi n'est montrée qu'à son propriétaire
-        CASE WHEN pl.home_of IS NULL OR pl.home_of = ? THEN pl.lat END AS lat,
-        CASE WHEN pl.home_of IS NULL OR pl.home_of = ? THEN pl.lng END AS lng,
+        -- La position d'un chez-soi n'est montrée qu'à ses habitants
+        CASE WHEN pl.home_of IS NULL OR my_home(pl.id) THEN pl.lat END AS lat,
+        CASE WHEN pl.home_of IS NULL OR my_home(pl.id) THEN pl.lng END AS lng,
         -- L'adresse d'un chez-soi aussi (sa photo et sa description restent visibles par ceux qui voient le lieu)
-        CASE WHEN pl.home_of IS NULL OR pl.home_of = ? THEN pl.address END AS address,
+        CASE WHEN pl.home_of IS NULL OR my_home(pl.id) THEN pl.address END AS address, my_home(pl.id) AS my_home,
         pl.photo_key, pl.description,
         pl.private, pl.created_by, COUNT(d.id) AS logs, COUNT(DISTINCT d.user_id) AS drinkers,
         SUM(d.user_id = ?) AS my_logs, MAX(d.at) AS last_at
       FROM places pl LEFT JOIN drinks d ON d.place_id = pl.id ${mine ? 'AND d.user_id = ?' : ''}
       WHERE place_visible(pl.id) ${id ? 'AND pl.id = ?' : ''}
       GROUP BY pl.id ${mine ? 'HAVING logs > 0' : ''} ORDER BY logs DESC, name
-    `).all(req.user.id, req.user.id, req.user.id, req.user.id, ...(mine ? [req.user.id] : []), ...(id ? [id] : []))
+    `).all(req.user.id, ...(mine ? [req.user.id] : []), ...(id ? [id] : []))
     const groupsOf = db.prepare('SELECT g.id, g.name FROM place_groups pg JOIN groups g ON g.id = pg.group_id WHERE pg.place_id = ? ORDER BY g.name')
-    return rows.map(({ home_of, ...r }) => ({
-      ...r, private: !!r.private, home: home_of != null, home_of, my_logs: r.my_logs ?? 0, mine: r.created_by === req.user.id, groups: r.private ? groupsOf.all(r.id) : [],
+    // mine : je peux le modifier (je l'ai créé ; un chez-soi : j'y habite)
+    return rows.map(({ home_of, my_home, ...r }) => ({
+      ...r, private: !!r.private, home: home_of != null, generic: home_of == null && !!genericPlace(r.name), home_of, my_logs: r.my_logs ?? 0,
+      mine: home_of != null ? !!my_home : r.created_by === req.user.id, groups: r.private ? groupsOf.all(r.id) : [],
     }))
   }
   app.get('/api/places', auth, (req, res) => res.json(placesOf(req, { mine: req.query.mine === '1' }).map(({ home_of, ...r }) => r)))
@@ -1984,7 +2048,15 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const [pl] = placesOf(req, { id })
     if (!pl) return bad(res, 'Lieu introuvable', 404)
     const { home_of, ...place } = pl
-    const owner = home_of ? db.prepare('SELECT id, name, avatar_v FROM users WHERE id = ?').get(home_of) : null
+    // Un chez-soi : ses habitants (et, pour eux, les invitations en attente et le nom choisi)
+    const members = home_of ? homeMembers.all(id) : []
+    const owner = home_of && !members.length ? db.prepare('SELECT id, name, avatar_v FROM users WHERE id = ?').get(home_of) : null
+    const lives = members.some((m) => m.id === req.user.id)
+    const household = home_of ? {
+      members, lives,
+      custom_name: ((n) => (/^chez moi$/i.test(n) ? null : n))(db.prepare('SELECT name FROM places WHERE id = ?').get(id).name),
+      ...(lives && { invites: db.prepare('SELECT u.id, u.name, u.avatar_v FROM home_invites i JOIN users u ON u.id = i.user_id WHERE i.place_id = ? ORDER BY i.at').all(id) }),
+    } : null
     const creator = pl.created_by ? db.prepare('SELECT name FROM users WHERE id = ?').get(pl.created_by)?.name ?? null : null
     const stats = db.prepare(`SELECT ROUND(AVG(rating), 1) AS rating, COUNT(rating) AS ratings, MIN(day) AS first_day,
       ROUND(SUM(${UNITS()}), 1) AS units FROM drinks WHERE place_id = ?`).get(id)
@@ -2003,7 +2075,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.id = d.product_id
       WHERE d.place_id = ? AND ${SEES('d.user_id')} ORDER BY d.at DESC, d.id DESC LIMIT 30
     `).all(id)
-    res.json({ ...place, owner, creator, ...stats, drinks, people, recent: logs.map(logOut) })
+    res.json({ ...place, owner, household, creator, ...stats, drinks, people, recent: logs.map(logOut) })
   })
 
   // Champs d'un lieu envoyés par le client (tout est facultatif dans le corps), validés pour le lieu `pl` :
@@ -2014,16 +2086,24 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   //   address, description, photo  idem : les autres complètent seulement ce qui manque
   // → { set, groups } ou { error, status }
   const placeChanges = (b, pl, user) => {
-    const owner = pl.created_by === user.id || user.is_admin
+    // Un chez-soi : ses habitants ; un lieu générique : personne (sauf un admin) ; sinon son créateur
+    const home = pl.home_of != null
+    const generic = !home && pl.id && genericPlace(pl.name)
+    if (generic && !user.is_admin) return { error: 'Un lieu générique (« Dans la rue »…) ne se modifie pas : c’est le même pour tout le monde', status: 403 }
+    const owner = (home ? !!livesIn.get(pl.id, user.id) : pl.created_by === user.id) || user.is_admin
     const set = {}
     if ('name' in b) {
       const name = String(b.name ?? '').trim()
-      if (pl.home_of != null) {
-        // Le client renvoie le nom tel qu'affiché : on l'ignore s'il n'a pas changé
-        if (!/^chez moi$/i.test(name)) return { error: '« Chez moi » ne se renomme pas : les autres le voient avec ton pseudo' }
+      if (home) {
+        // Nom d'un logis : vide ou « Chez moi » = automatique (« Chez Max et Léa ») ; sinon un nom libre (« La coloc »)
+        if (name.length > 60 || /\p{Cc}/u.test(name)) return { error: 'Nom de 60 caractères maximum' }
+        if (!owner) return { error: 'Seuls ses habitants peuvent renommer ce chez-soi', status: 403 }
+        if (/^chez /i.test(name) && !/^chez moi$/i.test(name)) return { error: 'Choisis un nom qui ne commence pas par « Chez » (laisse vide pour « Chez <vos pseudos> »)' }
+        set.name = name && !/^chez moi$/i.test(name) ? name : 'Chez moi'
       } else {
         if (!name || name.length > 60 || /\p{Cc}/u.test(name)) return { error: 'Nom de lieu entre 1 et 60 caractères' }
         if (/^chez moi$/i.test(name)) return { error: '« Chez moi » est réservé : choisis-le directement quand tu ajoutes un verre' }
+        if (genericPlace(name) && !generic) return { error: `« ${genericPlace(name)} » existe déjà pour tout le monde : choisis-le quand tu ajoutes un verre` }
         set.name = name
       }
     }
@@ -2106,6 +2186,108 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     db.exec('BEGIN')
     applyPlace(pl.id, ch)
     db.exec('COMMIT')
+    res.json({ ok: true })
+  })
+
+  // --- Logis : un chez-soi à plusieurs ---------------------------------------------------------------------------
+  // Un habitant invite quelqu'un (par pseudo) ; l'invité accepte depuis ses notifs, en choisissant si ses anciens verres
+  // « Chez moi » passent au logis (on vivait déjà ensemble) ou restent à part (déménagement : « Mon ancien chez-moi »).
+  const MAX_HOME = 12
+  // Quelqu'un part d'un chez-soi (ou supprime son compte) : s'il l'avait ouvert, il passe au plus ancien autre habitant
+  const handOverHome = (placeId, leaving) => {
+    const next = db.prepare('SELECT user_id FROM home_members WHERE place_id = ? AND user_id != ? ORDER BY joined_at, user_id LIMIT 1').get(placeId, leaving)
+    if (next) db.prepare('UPDATE places SET home_of = ? WHERE id = ? AND home_of = ?').run(next.user_id, placeId, leaving)
+  }
+  const inTx = (fn) => {
+    db.exec('BEGIN')
+    try {
+      const out = fn()
+      db.exec('COMMIT')
+      return out
+    } catch (e) {
+      db.exec('ROLLBACK')
+      throw e
+    }
+  }
+  const userOut = (id) => db.prepare('SELECT id, name, avatar_v FROM users WHERE id = ?').get(id)
+  // Mon chez-soi (créé au besoin, comme au premier verre « Chez moi ») : la page du lieu gère le logis
+  app.post('/api/home', auth, (req, res) => res.json({ place_id: homeOf(req.user.id) ?? newHome(req.user.id) }))
+  app.post('/api/home/invites', auth, (req, res) => {
+    const u = db.prepare('SELECT id, name FROM users WHERE name = ? COLLATE NOCASE').get(String(req.body?.name ?? '').trim())
+    if (!u) return bad(res, 'Personne n’a ce pseudo', 404)
+    if (u.id === req.user.id) return bad(res, 'Tu habites déjà chez toi')
+    const home = homeOf(req.user.id)
+    if (home && livesIn.get(home, u.id)) return bad(res, `${u.name} habite déjà avec toi`)
+    if (home && homeMembers.all(home).length >= MAX_HOME) return bad(res, `${MAX_HOME} habitants au plus`)
+    const placeId = inTx(() => {
+      const id = home ?? newHome(req.user.id)
+      db.prepare('INSERT OR REPLACE INTO home_invites (place_id, user_id, by_id, at) VALUES (?, ?, ?, ?)').run(id, u.id, req.user.id, now())
+      notify(u.id, req.user.id, 'home_invite', { detail: labelOf(id, u.id) })
+      return id
+    })
+    res.json({ place_id: placeId, invite: userOut(u.id) })
+  })
+  // Invitation reçue de actorId, encore valable (il habite toujours ce logis)
+  const inviteFrom = (userId, actorId) => db.prepare(`SELECT i.place_id FROM home_invites i
+    JOIN home_members hm ON hm.place_id = i.place_id AND hm.user_id = i.by_id WHERE i.user_id = ? AND i.by_id = ?`).get(userId, actorId)
+  const dropInviteNotif = (userId, actorId) => db.prepare("DELETE FROM notifications WHERE kind = 'home_invite' AND user_id = ? AND actor_id = ?").run(userId, actorId)
+  app.post('/api/home/invites/from/:actor(\\d+)/accept', auth, (req, res) => {
+    const me = req.user.id
+    const actor = Number(req.params.actor)
+    const inv = inviteFrom(me, actor)
+    if (!inv) {
+      dropInviteNotif(me, actor)
+      return bad(res, 'Cette invitation n’est plus valable', 404)
+    }
+    if (homeMembers.all(inv.place_id).length >= MAX_HOME) return bad(res, `${MAX_HOME} habitants au plus`)
+    const merge = req.body?.merge === true
+    inTx(() => {
+      const old = homeOf(me)
+      if (old && old !== inv.place_id) {
+        const alone = homeMembers.all(old).every((m) => m.id === me)
+        db.prepare('DELETE FROM home_members WHERE user_id = ?').run(me)
+        if (!alone) handOverHome(old, me)
+        else if (merge) {
+          // On vivait déjà ensemble : tout ce qui a été bu chez moi (par moi et mes invités) passe au logis
+          db.prepare('UPDATE drinks SET place_id = ? WHERE place_id = ?').run(inv.place_id, old)
+          db.prepare('DELETE FROM places WHERE id = ?').run(old)
+        }
+        // sinon : mon ancien chez-soi reste, avec son historique
+      }
+      db.prepare('INSERT OR IGNORE INTO home_members (place_id, user_id, joined_at) VALUES (?, ?, ?)').run(inv.place_id, me, now())
+      db.prepare('DELETE FROM home_invites WHERE place_id = ? AND user_id = ?').run(inv.place_id, me)
+      dropInviteNotif(me, actor)
+      notify(actor, me, 'home_accept')
+    })
+    res.json({ place_id: inv.place_id })
+  })
+  app.delete('/api/home/invites/from/:actor(\\d+)', auth, (req, res) => {
+    const actor = Number(req.params.actor)
+    db.prepare('DELETE FROM home_invites WHERE user_id = ? AND by_id = ?').run(req.user.id, actor)
+    dropInviteNotif(req.user.id, actor)
+    res.json({ ok: true })
+  })
+  // Un habitant annule une invitation envoyée depuis son logis
+  app.delete('/api/home/invites/:user(\\d+)', auth, (req, res) => {
+    const home = homeOf(req.user.id)
+    const userId = Number(req.params.user)
+    const inv = home && db.prepare('SELECT by_id FROM home_invites WHERE place_id = ? AND user_id = ?').get(home, userId)
+    if (!inv) return bad(res, 'Invitation introuvable', 404)
+    db.prepare('DELETE FROM home_invites WHERE place_id = ? AND user_id = ?').run(home, userId)
+    dropInviteNotif(userId, inv.by_id)
+    res.json({ ok: true })
+  })
+  // Partir du logis (déménagement) : ses verres y restent ; « Chez moi » redevient un nouveau chez-soi au prochain verre
+  app.post('/api/home/leave', auth, (req, res) => {
+    const me = req.user.id
+    const home = homeOf(me)
+    if (!home || homeMembers.all(home).every((m) => m.id === me)) return bad(res, 'Tu y habites seul : il n’y a rien à quitter')
+    inTx(() => {
+      db.prepare('DELETE FROM home_members WHERE user_id = ?').run(me)
+      handOverHome(home, me)
+      for (const i of db.prepare('SELECT user_id FROM home_invites WHERE place_id = ? AND by_id = ?').all(home, me)) dropInviteNotif(i.user_id, me)
+      db.prepare('DELETE FROM home_invites WHERE place_id = ? AND by_id = ?').run(home, me)
+    })
     res.json({ ok: true })
   })
 
@@ -2293,7 +2475,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const explore = { distinct: kinds.size, triedOnly, newByMonth, fav: favName, favShare: alcoTotal ? Math.round((favN / alcoTotal) * 100) : 0 }
 
     // Lieux : différents (visibles par moi), chez soi / ailleurs / sans lieu (des pourcentages : aucun lieu révélé)
-    const home = db.prepare('SELECT id FROM places WHERE home_of = ?').get(id)?.id
+    const home = homeOf(id)
     const withPlace = rows.filter((r) => r.place_id != null)
     const isVisible = db.prepare('SELECT place_visible(?) AS v')
     const visiblePlaces = new Set([...new Set(withPlace.map((r) => r.place_id))].filter((pid) => isVisible.get(pid).v))
@@ -2320,15 +2502,15 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     }
 
     // Compagnons de verre : journées où quelqu'un a bu au même lieu (que je peux voir) le même jour.
-    // « Au travail » est un lieu générique (le boulot de chacun, pas un endroit commun) : il ne compte pas.
+    // Les lieux génériques (« Au travail », « Dans la rue »… : pas un endroit commun) ne comptent pas.
     const buddies = db.prepare(`
       SELECT u.id, u.name, u.avatar_v, COUNT(DISTINCT a.day) AS days FROM drinks a
       JOIN drinks b ON b.day = a.day AND b.place_id = a.place_id AND b.user_id != a.user_id
       JOIN users u ON u.id = b.user_id
       JOIN places pl ON pl.id = a.place_id
-      WHERE a.user_id = ? AND place_visible(a.place_id) AND pl.name != 'Au travail'
+      WHERE a.user_id = ? AND place_visible(a.place_id) AND (pl.home_of IS NOT NULL OR pl.name NOT IN (${GENERIC_PLACES.map(() => '?').join(',')}))
       GROUP BY u.id ORDER BY days DESC, u.name LIMIT 3
-    `).all(id)
+    `).all(id, ...GENERIC_PLACES)
 
     // Face à ma bande (si la personne en fait partie) : moyenne par jour bu, et rang par catégorie
     let band = null

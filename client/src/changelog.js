@@ -5,6 +5,16 @@ import { reactive } from 'vue'
 
 export const CHANGELOG = [
   {
+    date: '2026-12-22',
+    title: 'Chez nous',
+    items: [
+      'Tu vis avec des gens qui ont l’appli ? Réglages › « Mon chez-moi » : invite-les par leur pseudo. Votre chez-vous devient un seul logis : « Chez moi » pour chacun, et les copains qui passent n’ont plus à choisir chez qui ils boivent.',
+      'En acceptant l’invitation, tu choisis si tes verres déjà notés chez toi passent au logis (vous viviez déjà ensemble) ou restent à part (tu déménages).',
+      'Un logis peut avoir un nom (« La coloc »), sinon les autres le voient « Chez Max et Léa ». Tu déménages ? « Quitter ce logis » : tes verres y restent.',
+      'Nouveaux lieux sous « Où ? » : Dans la rue, En manif, En voyage, En concert, En festival (en plus d’Au travail). Le même lieu pour tout le monde, et pas de compagnons de verre.',
+    ],
+  },
+  {
     date: '2026-12-11',
     title: 'À la louche',
     items: [
