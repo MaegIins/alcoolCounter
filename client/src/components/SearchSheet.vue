@@ -20,7 +20,8 @@ const input = ref(null)
 let timer, seq = 0
 watch(q, (v) => {
   clearTimeout(timer)
-  if (!v.trim()) {
+  // Une seule lettre ramène presque tout : on attend la deuxième
+  if (v.trim().length < 2) {
     seq++ // une recherche encore en route ne remettra pas ses résultats sous un champ vide
     loading.value = false
     return (res.value = { users: [], products: [] })
@@ -32,7 +33,7 @@ watch(q, (v) => {
     if (s !== seq) return
     if (r) res.value = r
     loading.value = false
-  }, 200)
+  }, 300)
 })
 
 function goUser(id) {

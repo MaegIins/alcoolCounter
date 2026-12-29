@@ -23,7 +23,9 @@ export function startNotifs() {
   if (timer) return
   refreshNotifs()
   refreshRanks() // paliers : une fois à la connexion, puis seulement quand un succès tombe
-  timer = setInterval(() => (!push.subscribed || Date.now() - last > 5 * 60e3) && refreshNotifs(), 60e3)
+  // Abonné au push : chaque notif prévient déjà l'appli ouverte (message du service worker) ; vérification de secours
+  // tous les quarts d'heure seulement (push perdu, victoires calculées côté serveur). Sans push : chaque minute.
+  timer = setInterval(() => (!push.subscribed || Date.now() - last > 15 * 60e3) && refreshNotifs(), 60e3)
   document.addEventListener('visibilitychange', refreshNotifs)
 }
 export function stopNotifs() {

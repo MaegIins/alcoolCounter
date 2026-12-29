@@ -1583,14 +1583,20 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name))
       .slice(0, 12)
       .map((u) => ({ ...u, private: !!u.private, inBand: req.memberIds.includes(u.id), me: u.id === req.user.id }))
-    const products = db.prepare(`SELECT ${PRODUCT_COLS} FROM products p LEFT JOIN users u ON u.id = p.created_by`).all(req.user.id)
+    // Filtrer d'abord sur des colonnes légères, puis la fiche complète (favoris, note…) des seules boissons affichées
+    const getProducts = (ids) => db.prepare(`SELECT ${PRODUCT_COLS} FROM products p LEFT JOIN users u ON u.id = p.created_by
+      WHERE p.id IN (${ids.map(() => '?').join(',')})`).all(req.user.id, ...ids)
+    const hits = db.prepare('SELECT p.id, p.name, p.maker, (SELECT COUNT(*) FROM drinks WHERE product_id = p.id) AS logs FROM products p').all()
       .filter((p) => fold(p.name).includes(q) || (p.maker && fold(p.maker).includes(q)))
       .sort((a, b) => rank(a.name) - rank(b.name) || b.logs - a.logs || a.name.localeCompare(b.name))
       .slice(0, 20)
-      .map(productOut)
-    const places = placesOf(req).filter((p) => fold(p.name).includes(q))
+    const full = hits.length ? new Map(getProducts(hits.map((p) => p.id)).map((p) => [p.id, p])) : new Map()
+    const products = hits.map((p) => productOut(full.get(p.id)))
+    const places = db.prepare(`SELECT pl.id, place_label(pl.id) AS name, pl.home_of, pl.private, COUNT(d.id) AS logs
+      FROM places pl LEFT JOIN drinks d ON d.place_id = pl.id WHERE place_visible(pl.id) GROUP BY pl.id`).all()
+      .filter((p) => fold(p.name).includes(q))
       .sort((a, b) => rank(a.name) - rank(b.name) || b.logs - a.logs).slice(0, 10)
-      .map(({ id, name, private: priv, home, logs }) => ({ id, name, private: priv, home, logs }))
+      .map(({ id, name, private: priv, home_of, logs }) => ({ id, name, private: !!priv, home: home_of != null, logs }))
     res.json({ users, products, places })
   })
 

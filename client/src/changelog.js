@@ -15,7 +15,7 @@ export const CHANGELOG = [
       'Corriger une conso ne lui retire plus son lieu par erreur.',
       'Les profils privés que tu ne suis pas restent privés partout : compagnons de verre, habitants d’un logis, paliers et titres.',
       'Quelqu’un qui se trompe exprès de code sur ton pseudo ne t’empêche plus de te connecter.',
-      'L’activité et La carte se chargent plus vite.',
+      'L’activité, La carte et la recherche se chargent plus vite. La recherche démarre à partir de 2 lettres.',
     ],
   },
   {

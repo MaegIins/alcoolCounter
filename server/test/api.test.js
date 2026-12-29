@@ -1066,6 +1066,12 @@ test('recherche : personnes (même hors bande, sans accents) et boissons (nom ou
   assert.deepEqual(c.users.map((u) => [u.name, u.inBand]), [['Chloé', false]])
   assert.deepEqual((await s.call('GET', '/search?q=achouffe', { token: a.token })).body.products.map((p) => p.name), ['Chouffe'])
   assert.deepEqual((await s.call('GET', '/search?q=', { token: a.token })).body, { users: [], products: [], places: [] })
+  // Fiche complète des boissons trouvées (comme sur la carte), la plus bue d'abord à égalité de nom
+  const leffe = (await s.call('GET', '/search?q=leffe', { token: a.token })).body.products[0]
+  await s.drink(a.token, '2026-11-02', { product_id: leffe.id })
+  const [p] = (await s.call('GET', '/search?q=leffe', { token: a.token })).body.products
+  assert.deepEqual([p.name, p.logs, p.fav, p.favs, typeof p.units], ['Leffe', 1, false, 0, 'number'])
+  assert.deepEqual((await s.call('GET', '/search?q=ffe', { token: a.token })).body.products.map((x) => x.name), ['Leffe', 'Chouffe'])
 })
 
 test('« déjà bue » : sans date ni note, hors score et hors journal ; compte dans les buveurs et le profil', async () => {
