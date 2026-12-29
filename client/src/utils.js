@@ -206,9 +206,17 @@ export const sanitizeDigits = (value, max) => {
 // --- URL de chaque écran (voir nav.js) ------------------------------------------------
 const PATHS = { home: '/', feed: '/activite', carte: '/carte', settings: '/reglages', notifs: '/notifs', nouveautes: '/nouveautes' }
 
+// Écrans de liste dont la recherche, les filtres et la page sont dans l'URL (q : { clé: texte }), pour qu'un
+// rechargement, un lien partagé ou « Retour » les retrouvent : /carte?rubrique=lieux&q=bar&page=2, /activite?fil=abonnements
+const WITH_QUERY = ['feed', 'carte']
+const queryOf = (q) => {
+  const s = new URLSearchParams(Object.entries(q ?? {}).filter(([, v]) => v != null && v !== '')).toString()
+  return s ? `?${s}` : ''
+}
 /** État → URL */
-export function urlOf({ view, userId, productId, placeId, postId, nightDay, tab }) {
+export function urlOf({ view, userId, productId, placeId, postId, nightDay, tab, q }) {
   if (view === 'user') return `/profil/${userId}${tab && tab !== 'profil' ? `?onglet=${tab}` : ''}`
+  if (WITH_QUERY.includes(view)) return (PATHS[view] ?? '/') + queryOf(q)
   if (view === 'product') return `/boisson/${productId}`
   if (view === 'place') return `/lieu/${placeId}`
   if (view === 'post') return `/conso/${postId}`
@@ -217,15 +225,17 @@ export function urlOf({ view, userId, productId, placeId, postId, nightDay, tab 
 }
 /** URL → état (inconnue = Ma journée) */
 export function parseUrl(pathname, search = '') {
-  const tab = new URLSearchParams(search).get('onglet')
+  const params = new URLSearchParams(search)
+  const tab = params.get('onglet')
   let m
-  const none = { userId: null, productId: null, placeId: null, postId: null, nightDay: null, tab: null }
+  const none = { userId: null, productId: null, placeId: null, postId: null, nightDay: null, tab: null, q: {} }
   if ((m = pathname.match(/^\/profil\/(\d+)\/?$/))) return { ...none, view: 'user', userId: Number(m[1]), tab }
   if ((m = pathname.match(/^\/boisson\/(\d+)\/?$/))) return { ...none, view: 'product', productId: Number(m[1]) }
   if ((m = pathname.match(/^\/lieu\/(\d+)\/?$/))) return { ...none, view: 'place', placeId: Number(m[1]) }
   if ((m = pathname.match(/^\/conso\/(\d+)\/?$/))) return { ...none, view: 'post', postId: Number(m[1]) }
   if ((m = pathname.match(/^\/soiree\/(\d{4}-\d{2}-\d{2})\/?$/))) return { ...none, view: 'night', nightDay: m[1] }
   const view = Object.keys(PATHS).find((k) => PATHS[k] === pathname.replace(/\/$/, '') || (k === 'home' && pathname === '/')) ?? 'home'
+  if (WITH_QUERY.includes(view)) return { ...none, view, q: Object.fromEntries(params) }
   return { ...none, view }
 }
 

@@ -123,6 +123,12 @@ test('URL de chaque écran, aller-retour', async () => {
   assert.equal(parseUrl('/nouveautes').view, 'nouveautes')
   assert.equal(urlOf({ view: 'nouveautes' }), '/nouveautes')
   assert.equal(parseUrl('/profil/abc').view, 'home')
+  // Activité et Carte : leurs réglages dans l'URL ; les autres écrans les ignorent
+  assert.equal(urlOf({ view: 'carte', q: { rubrique: 'lieux', q: 'bar à vin', page: '2' } }), '/carte?rubrique=lieux&q=bar+%C3%A0+vin&page=2')
+  assert.equal(urlOf({ view: 'feed', q: { fil: 'abonnements', vide: '' } }), '/activite?fil=abonnements')
+  assert.deepEqual(parseUrl('/carte', '?q=bar+%C3%A0+vin&page=2').q, { q: 'bar à vin', page: '2' })
+  assert.deepEqual(parseUrl('/boisson/3', '?q=x').q, {})
+  assert.equal(urlOf({ view: 'product', productId: 3, q: { q: 'x' } }), '/boisson/3')
 })
 
 test('rankOf : palier (couleur de l’anneau) selon le % de succès', () => {

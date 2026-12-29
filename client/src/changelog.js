@@ -6,6 +6,17 @@ import { reactive } from 'vue'
 export const CHANGELOG = [
   {
     date: '2026-12-29',
+    title: 'L’activité tient en place',
+    items: [
+      'La suite de l’activité se charge toute seule quand tu approches du bas, sans que la page saute.',
+      'Ce qui est chargé reste chargé, même quand l’appli se met à jour (un like, un verre ajouté, le retour dans l’appli).',
+      'Tu ouvres une conso puis « Retour » : tu retombes là où tu étais dans l’activité.',
+      'Pareil dans La carte : en revenant d’une boisson ou d’un lieu, tu retrouves ta recherche, tes filtres, la page et l’endroit où tu étais. Ils sont dans le lien : ils tiennent même si tu recharges la page, et tu peux les partager.',
+      'Les photos gardent leur place pendant qu’elles se chargent, plus de texte qui glisse sous le doigt.',
+    ],
+  },
+  {
+    date: '2026-12-29',
     title: 'Janvier sec, version souple',
     items: [
       'Le succès « Janvier sec » 🧊 ne demande plus tout le mois pile : 30 jours d’affilée sans alcool, à commencer entre le 1er et le 7 janvier. Le réveillon et la gueule de bois du 1er sont pardonnés.',

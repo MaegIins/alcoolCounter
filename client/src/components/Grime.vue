@@ -120,7 +120,10 @@ const specks = Array.from({ length: 8 }, () => ({
 </script>
 
 <template>
-  <div class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+  <!-- overflow-anchor: none : le décor, placé en % de la hauteur de la page, ne doit pas servir de repère au navigateur.
+       Sinon Chrome s'accroche à une tache ; quand la page s'allonge (la suite de l'activité), la tache descend et Chrome
+       fait défiler d'autant pour la garder à l'écran : la page saute. -->
+  <div class="pointer-events-none absolute inset-0 overflow-hidden" style="overflow-anchor: none" aria-hidden="true">
     <svg width="0" height="0" class="absolute">
       <defs>
         <!-- Bords rongés : le contour est déformé par du bruit -->

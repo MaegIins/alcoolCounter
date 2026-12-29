@@ -11,23 +11,37 @@ import InfoFields from './InfoFields.vue'
 import PlacesList from './PlacesList.vue'
 import { burst, centerOf, vibrate, toast, ask, celebrateBadges } from '../juice'
 import { confirmPauseBreak, onPauseBroke } from '../pause'
-import { ui, openProduct } from '../nav'
+import { ui, openProduct, useQuery, setQuery } from '../nav'
+import { keep, kept, restoreScroll } from '../keep'
 import Icon from './Icon.vue'
 import DrinkSpec from './DrinkSpec.vue'
 
 const props = defineProps({ me: Object })
 const emit = defineEmits(['back', 'saved'])
 
-const products = ref([])
+// Recherche, filtres et page dans l'URL ; la liste déjà chargée gardée le temps de la visite (affichée tout de suite au
+// retour, pour retrouver l'endroit où on était)
+const products = keep('carte:products', [])
 // Rubrique affichée : les boissons ou les lieux (retenue sur l'appareil)
-const section = ref((() => { try { return localStorage.getItem('carte-section') || 'boissons' } catch { return 'boissons' } })())
-watch(section, (v) => { try { localStorage.setItem('carte-section', v) } catch {} })
-const loaded = ref(false)
+// Rubrique affichée : les boissons ou les lieux. Dans l'URL (?rubrique=lieux) ; sans, la dernière choisie sur l'appareil.
+// En changer repart d'une recherche vide (chaque rubrique a la sienne).
+let storedSection = (() => { try { return localStorage.getItem('carte-section') || 'boissons' } catch { return 'boissons' } })()
+const section = computed({
+  get: () => (ui.q.rubrique ?? storedSection) === 'lieux' ? 'lieux' : 'boissons',
+  set: (v) => {
+    if (v === section.value) return
+    try { localStorage.setItem('carte-section', v) } catch {}
+    storedSection = v
+    setQuery({ rubrique: v })
+  },
+})
+const loaded = ref(kept('carte:products'))
 const error = ref('')
 const flash = ref('') // petit message de confirmation
-const search = ref('')
-const cat = ref('') // filtre catégorie ('' = toutes)
-const onlyFavs = ref(false)
+const search = useQuery('q', '')
+const cat = useQuery('cat', '') // filtre catégorie ('' = toutes)
+const onlyFavs = useQuery('favoris', false)
+restoreScroll()
 
 async function load() {
   try {
@@ -76,11 +90,14 @@ async function saveEdit() {
 
 // Pagination : 12 produits par page, retour en page 1 quand on filtre
 const PER_PAGE = 12
-const page = ref(1)
+const page = useQuery('page', 1)
 const pages = computed(() => Math.max(1, Math.ceil(shown.value.length / PER_PAGE)))
 const paged = computed(() => shown.value.slice((page.value - 1) * PER_PAGE, page.value * PER_PAGE))
-watch([search, cat, onlyFavs], () => (page.value = 1))
-watch(pages, (n) => page.value > n && (page.value = n))
+// (seulement sur les boissons : les lieux ont les mêmes clés dans l'URL, gérées par PlacesList)
+const onDrinks = () => section.value === 'boissons'
+watch([search, cat, onlyFavs], () => onDrinks() && (page.value = 1))
+// (pas pendant le premier chargement : la liste est encore vide, on garderait la page 1)
+watch(pages, (n) => onDrinks() && loaded.value && page.value > n && (page.value = n))
 const listTop = ref(null)
 const toTop = () => listTop.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 

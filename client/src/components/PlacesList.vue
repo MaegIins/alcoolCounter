@@ -5,7 +5,8 @@ import { placeIcon } from '../utils.js'
 // (Les coordonnées lat/lng existent déjà côté serveur : une carte géographique pourra se brancher ici.)
 import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import { api, dayLabel, nightOf, photoUrl } from '../api'
-import { ui, openPlace } from '../nav'
+import { ui, openPlace, useQuery } from '../nav'
+import { keep, kept } from '../keep'
 import Icon from './Icon.vue'
 import PlaceEditForm from './PlaceEditForm.vue'
 // Carte (Leaflet, lourde) chargée à part, seulement quand on l'affiche
@@ -14,11 +15,12 @@ import Pager from './Pager.vue'
 
 const props = defineProps({ me: Object })
 
-const places = ref([])
-const groups = ref([])
-const loaded = ref(false)
-const search = ref('')
-const onlyMine = ref(false)
+// Comme les boissons de la carte : recherche, filtre et page dans l'URL, la liste gardée le temps de la visite
+const places = keep('lieux:places', [])
+const groups = keep('lieux:groups', [])
+const loaded = ref(kept('lieux:places'))
+const search = useQuery('q', '')
+const onlyMine = useQuery('miens', false)
 async function load() {
   const [p, g] = await Promise.all([api('/places').catch(() => []), api('/groups').catch(() => [])])
   places.value = p
@@ -41,11 +43,11 @@ const draft = ref(null)
 const newPlace = () => (draft.value = { name: search.value.trim(), private: false, groups: [], mine: true })
 // Liste paginée à 10 (la carte, elle, montre tous les lieux filtrés)
 const PER_PAGE = 10
-const page = ref(1)
+const page = useQuery('page', 1)
 const pages = computed(() => Math.max(1, Math.ceil(shown.value.length / PER_PAGE)))
 const paged = computed(() => shown.value.slice((page.value - 1) * PER_PAGE, page.value * PER_PAGE))
 watch([search, onlyMine], () => (page.value = 1))
-watch(pages, (n) => page.value > n && (page.value = n))
+watch(pages, (n) => loaded.value && page.value > n && (page.value = n))
 const listTop = ref(null)
 const toTop = () => listTop.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 const mapRef = ref(null) // « Voir sur le plan » : centre la carte sur le lieu et ouvre sa bulle

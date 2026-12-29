@@ -76,7 +76,7 @@ const count = ref(props.log.comments ?? 0)
       <button v-if="long" class="mt-1 text-sm font-medium text-muted hover:text-ink" @click="open = !open">{{ open ? 'Moins' : 'Lire la suite' }}</button>
 
       <button v-if="log.photo_key" class="cursor-zoom-in mt-2.5 block" aria-label="Agrandir la photo" @click="zoom = true">
-        <img :src="photoUrl(log.photo_key)" alt="" loading="lazy" class="max-h-64 rounded-md object-cover" />
+        <img :src="photoUrl(log.photo_key)" alt="" loading="lazy" class="h-64 max-w-full rounded-md object-cover" />
       </button>
 
       <div class="mt-2 flex items-center gap-5">

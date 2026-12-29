@@ -303,7 +303,7 @@ async function logout() {
             <button class="btn btn-ghost shrink-0 px-4 py-2 font-bold" @click="logout">Se déconnecter</button>
           </section>
         </div>
-        <FeedPage v-else-if="ui.view === 'feed'" :key="'f' + currentGroup" :me="me" :colors="colors" :solo="solo" />
+        <FeedPage v-else-if="ui.view === 'feed'" :key="'f' + currentGroup" :group="currentGroup" :me="me" :colors="colors" :solo="solo" />
         <!-- La carte est commune à tout le monde, bande ou pas -->
         <CartePage v-else-if="ui.view === 'carte'" key="carte" :me="me" @saved="bump" @back="go('home')" />
         <NotifsPage v-else-if="ui.view === 'notifs'" key="notifs" :colors="colors" :me="me" />
