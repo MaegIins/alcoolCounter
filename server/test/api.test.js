@@ -691,6 +691,12 @@ describe('logis (un chez-soi à plusieurs)', () => {
     const c = await s.register('Carol')
     const d = await s.register('Dan')
     const danOld = (await s.drink(d.token, '2026-11-01', { place: 'Chez moi' })).body.place_id
+    // Un chez-soi sans aucun verre, quitté pour un logis : supprimé (pas d'« ancien chez-soi » vide visible de tous)
+    const empty = (await s.call('POST', '/home', { token: b.token })).body.place_id
+    await s.call('POST', '/home/invites', { token: c.token, body: { name: 'Bob' } })
+    await s.call('POST', `/home/invites/from/${c.id}/accept`, { token: b.token, body: { merge: false } })
+    assert.equal(s.db.prepare('SELECT 1 FROM places WHERE id = ?').get(empty), undefined)
+    await s.call('POST', '/home/leave', { token: b.token })
     // Inviter sans avoir encore de chez-soi : il est créé
     const home = (await s.call('POST', '/home/invites', { token: a.token, body: { name: 'Dan' } })).body.place_id
     await s.call('POST', `/home/invites/from/${a.id}/accept`, { token: d.token, body: { merge: false } })
@@ -1293,6 +1299,25 @@ describe('gestion des bandes', () => {
     assert.equal((await s.call('PATCH', `/groups/${g.id}`, { token: b.token, body: { is_default: true } })).status, 403)
   })
 
+  test('un admin qui corrige une conso dont il ne voit pas le lieu ne l’efface pas', async () => {
+    const s2 = await start({ admins: ['boss'] })
+    try {
+      const boss = await s2.register('Boss', '123456', { group: false })
+      const max = await s2.register('Max', '123456', { group: false })
+      const r = (await s2.call('POST', '/drinks', { token: max.token, body: { day: '2026-11-03', ...PINTE, place: 'Chez moi', place_private: true } })).body
+      assert.ok(r.place_id)
+      // L'écran de l'admin montre le lieu vide (il ne le voit pas) et renvoie place: ''
+      assert.equal((await s2.call('PATCH', `/drinks/${r.id}`, { token: boss.token, body: { cl: 25, place: '' } })).status, 200)
+      const after = s2.db.prepare('SELECT cl, place_id FROM drinks WHERE id = ?').get(r.id)
+      assert.deepEqual([after.cl, after.place_id], [25, r.place_id])
+      // Max, lui, peut toujours retirer le lieu
+      await s2.call('PATCH', `/drinks/${r.id}`, { token: max.token, body: { place: '' } })
+      assert.equal(s2.db.prepare('SELECT place_id FROM drinks WHERE id = ?').get(r.id).place_id, null)
+    } finally {
+      await s2.stop()
+    }
+  })
+
   test('bande proposée : personne n’y est mis d’office, on la rejoint sans code ; un admin gère toute bande', async () => {
     const s2 = await start({ admins: ['boss'] })
     try {
@@ -1541,6 +1566,48 @@ describe('sécurité', () => {
     assert.equal((await s.call('GET', '/me', { token: a.token })).status, 200)
     s.clock.t += 91 * 864e5
     assert.equal((await s.call('GET', '/me', { token: a.token })).status, 401)
+  })
+
+  test('profils privés : ni compagnon de verre, ni habitant nommé, ni palier ou titre ; leurs commentaires pas likables', async () => {
+    // Bob (privé) et Dave sont dans une bande ; Carl, seul, voit Dave (public) mais pas Bob
+    const bob = await s.register('Bob')
+    const dave = await s.register('Dave')
+    const carl = await s.register('Carl', '123456', { group: false })
+    await s.call('PUT', '/me/private', { token: bob.token, body: { private: true } })
+    await s.drink(bob.token, '2026-11-02', { place: 'Le Rade' })
+    await s.drink(dave.token, '2026-11-02', { place: 'Le Rade' })
+    assert.deepEqual((await s.call('GET', `/users/${dave.id}/insights`, { token: dave.token })).body.buddies.map((b) => b.name), ['Bob'])
+    assert.deepEqual((await s.call('GET', `/users/${dave.id}/insights`, { token: carl.token })).body.buddies, [])
+    // Logis de Dave et Bob : Carl ne voit que Dave
+    await s.call('POST', '/home/invites', { token: dave.token, body: { name: 'Bob' } })
+    const home = (await s.call('POST', `/home/invites/from/${dave.id}/accept`, { token: bob.token, body: {} })).body.place_id
+    const page = (await s.call('GET', `/places/${home}`, { token: carl.token })).body
+    assert.deepEqual([page.name, page.household.members.map((m) => m.name), page.household.hidden], ['Chez Dave et 1 autre', ['Dave'], 1])
+    assert.equal((await s.call('GET', `/places/${home}`, { token: dave.token })).body.household.hidden, 0)
+    // « Chez Bob » tapé par Carl : pas le chez-soi de Bob (il ne le voit pas), un lieu à lui
+    assert.notEqual((await s.drink(carl.token, '2026-11-03', { place: 'Chez Bob' })).body.place_id, home)
+    // Palier et titre : pas ceux de Bob pour Carl
+    const ranks = (await s.call('GET', '/ranks', { token: carl.token })).body
+    assert.ok(!(bob.id in ranks.counts) && dave.id in ranks.counts)
+    // Like d'un commentaire d'une conso de Bob : introuvable pour Carl, comme la conso
+    const drinkId = (await s.drink(bob.token, '2026-11-03')).body.id
+    await s.call('POST', `/drinks/${drinkId}/comments`, { token: dave.token, body: { body: 'Santé' } })
+    const c = s.db.prepare('SELECT id FROM drink_comments WHERE drink_id = ?').get(drinkId)
+    assert.equal((await s.call('PUT', `/comments/${c.id}/like`, { token: carl.token })).status, 404)
+    assert.equal((await s.call('PUT', `/comments/${c.id}/like`, { token: bob.token })).status, 200)
+  })
+
+  test('mauvais PIN répétés sur mon pseudo depuis ailleurs : je me connecte quand même de chez moi', async () => {
+    const s2 = await start({ trustProxy: true })
+    try {
+      await s2.register('Alice', '999999', { group: false })
+      const from = (ip) => ({ 'X-Forwarded-For': ip })
+      for (let i = 0; i < 6; i++) await s2.call('POST', '/login', { body: { name: 'alice', pin: '000000' }, headers: from('10.0.0.9') })
+      assert.equal((await s2.call('POST', '/login', { body: { name: 'alice', pin: '999999' }, headers: from('10.0.0.9') })).status, 429)
+      assert.equal((await s2.call('POST', '/login', { body: { name: 'alice', pin: '999999' }, headers: from('10.0.0.1') })).status, 200)
+    } finally {
+      await s2.stop()
+    }
   })
 
   test('PIN essayés sur plein de comptes depuis une même IP : bloqué après 30 échecs', async () => {
@@ -1827,22 +1894,22 @@ describe('pause d’alcool', () => {
     const a = await s.register('Bob')
     const b = await s.register('Max')
     await s.call('PUT', `/users/${a.id}/follow`, { token: b.token, body: { follow: true } })
-    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-01', until: '2026-11-07' } })
+    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-02', until: '2026-11-07' } })
     // Sans alcool, ou bière sans alcool (≤ 1,2 %) : rien ne se passe
     assert.equal((await s.drink(a.token, '2026-11-03', { name: 'Coca', cat: 'soft', cl: 33, abv: 0 })).body.pause_broke, undefined)
     assert.equal((await s.drink(a.token, '2026-11-03', { name: 'Blonde 0,4', cl: 33, abv: 0.4 })).body.pause_broke, undefined)
     // Avant la pause : pas un craquage non plus
-    assert.equal((await s.drink(a.token, '2026-10-31')).body.pause_broke, undefined)
+    assert.equal((await s.drink(a.token, '2026-11-01')).body.pause_broke, undefined)
 
     const r = await s.drink(a.token, '2026-11-03')
-    assert.deepEqual(r.body.pause_broke, { n: 3, total: 7 })
+    assert.deepEqual(r.body.pause_broke, { n: 2, total: 6 })
     assert.equal((await s.call('GET', '/me', { token: a.token })).body.user.pause_until, null)
     const st = await stats(s, a, b.token)
-    assert.deepEqual([st.pause, st.pause_end], [undefined, { kind: 'broke', day: '2026-11-03', n: 3, total: 7, private: false }])
+    assert.deepEqual([st.pause, st.pause_end], [undefined, { kind: 'broke', day: '2026-11-03', n: 2, total: 6, private: false }])
     const item = (await s.call('GET', '/feed', { token: b.token })).body.items.find((x) => x.kind === 'pause_broke')
-    assert.deepEqual([item.user_id, item.n, item.total, item.drink_id], [a.id, 3, 7, r.body.id])
+    assert.deepEqual([item.user_id, item.n, item.total, item.drink_id], [a.id, 2, 6, r.body.id])
     const notif = () => s.call('GET', '/notifications', { token: b.token }).then((x) => x.body.items.find((n) => n.kind === 'pause_broke'))
-    assert.equal((await notif()).detail, 'Au jour 3 sur 7 de sa pause')
+    assert.equal((await notif()).detail, 'Au jour 2 sur 6 de sa pause')
     assert.equal((await s.drink(a.token, '2026-11-03')).body.pause_broke, undefined) // déjà arrêtée
 
     await s.call('DELETE', `/drinks/${r.body.id}`, { token: a.token })
@@ -1853,10 +1920,23 @@ describe('pause d’alcool', () => {
 
   test('conso corrigée en sans alcool : la pause reprend', async () => {
     const a = await s.register('Bob')
-    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-01', until: '2026-11-07' } })
+    await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-02', until: '2026-11-07' } })
     const r = await s.drink(a.token, '2026-11-03')
     await s.call('PATCH', `/drinks/${r.body.id}`, { token: a.token, body: { abv: 0 } })
     assert.equal((await s.call('GET', '/me', { token: a.token })).body.user.pause_until, '2026-11-07')
+  })
+
+  test('pause : pas de départ dans le passé ; un verre noté après coup pendant la pause la casse au lieu de la réussir', async () => {
+    const a = await s.register('Bob')
+    assert.equal((await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-10-01', until: '2026-11-15' } })).status, 400)
+    assert.equal((await s.call('PUT', '/me/pause', { token: a.token, body: { from: '2026-11-03', until: '2026-11-04' } })).status, 200)
+    s.clock.t = Date.parse('2026-11-06T12:00:00+01:00') // pause finie
+    // Noté après coup pour le 4 novembre : pas vu au moment (la pause n'était plus en cours), mais rattrapé au bilan
+    await s.drink(a.token, '2026-11-04')
+    await s.call('GET', '/me', { token: a.token })
+    const st = (await s.call('GET', `/users/${a.id}/stats`, { token: a.token })).body
+    assert.equal(st.user.pause_end?.kind, 'broke')
+    assert.ok(!st.titles.some((t) => t.key === 'moine'))
   })
 
   test('annonces dans le fil : pause commencée, puis réussie le lendemain de son dernier jour à 6h', async () => {

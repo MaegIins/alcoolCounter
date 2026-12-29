@@ -58,6 +58,11 @@ const drinkHere = () => openLog({ place: p.value.name })
 // --- Logis : un chez-soi à plusieurs (ses habitants l'invitent, en voient les invitations, peuvent en partir) --------
 const hh = computed(() => p.value?.household ?? null)
 const others = computed(() => hh.value?.members.filter((m) => m.id !== props.me.id) ?? [])
+// Habitants affichés en tête : ceux que je vois, puis « N autres » pour les profils privés que je ne vois pas
+const residents = computed(() => [
+  ...(hh.value?.members ?? []).map((u) => ({ key: u.id, user: u })),
+  ...(hh.value?.hidden ? [{ key: 'hidden', text: `${hh.value.hidden} autre${hh.value.hidden > 1 ? 's' : ''}` }] : []),
+])
 const names = (list) => (list.length < 2 ? list.map((u) => u.name).join('') : `${list.slice(0, -1).map((u) => u.name).join(', ')} et ${list.at(-1).name}`)
 const inviteName = ref('')
 const homeBusy = ref(false)
@@ -121,11 +126,12 @@ async function leave() {
           <p class="mt-1 text-sm text-muted">
             <Icon :name="p.private ? 'lock' : 'fa-globe'" /> {{ visibility }}
           </p>
-          <p v-if="hh?.members.length" class="text-sm text-muted">
+          <p v-if="residents.length" class="text-sm text-muted">
             Chez
-            <template v-for="(u, i) in hh.members" :key="u.id">
-              <template v-if="i">{{ i === hh.members.length - 1 ? ' et ' : ', ' }}</template>
-              <button class="font-semibold text-ink hover:text-hi hover:underline" @click="openUser(u.id)">{{ u.id === me.id ? 'toi' : u.name }}</button>
+            <template v-for="(r, i) in residents" :key="r.key">
+              <template v-if="i">{{ i === residents.length - 1 ? ' et ' : ', ' }}</template>
+              <button v-if="r.user" class="font-semibold text-ink hover:text-hi hover:underline" @click="openUser(r.user.id)">{{ r.user.id === me.id ? 'toi' : r.user.name }}</button>
+              <template v-else>{{ r.text }}</template>
             </template>
           </p>
           <p v-else-if="p.owner" class="text-sm text-muted">

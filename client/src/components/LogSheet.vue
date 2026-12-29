@@ -223,6 +223,8 @@ async function save() {
   try {
     if (edit) {
       const body = { ...extra }
+      // Lieu inchangé : on ne le renvoie pas (s'il m'est invisible, mon écran le montre vide : ce n'est pas l'effacer)
+      if (place.value.trim() === (edit.place ?? '')) for (const k of ['place', 'place_id', 'place_private']) delete body[k]
       if (photo.value) body.photo = photo.value
       else if (photoRemoved.value) body.photo = null
       // La boisson elle-même, si elle a changé (autre boisson, format, degré…)

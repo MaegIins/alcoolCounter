@@ -64,12 +64,15 @@ const open = ref(null) // la boisson (ligne de la liste)
 const keyOf = (d) => (d.product_id ? `p${d.product_id}` : `${d.name}|${d.cl}|${d.abv}`)
 const logs = ref([])
 const logSort = ref('recent')
+let logsSeq = 0
 async function show(d) {
   open.value = d
   logs.value = []
   document.body.style.overflow = 'hidden'
   const q = d.product_id ? `product_id=${d.product_id}` : `name=${encodeURIComponent(d.name)}&cl=${d.cl}&abv=${d.abv}`
-  logs.value = await api(`/users/${props.userId}/drinks/logs?${q}`).catch(() => [])
+  const s = ++logsSeq // une autre boisson ouverte entre-temps : cette réponse-là est ignorée
+  const r = await api(`/users/${props.userId}/drinks/logs?${q}`).catch(() => [])
+  if (s === logsSeq) logs.value = r
 }
 function close() {
   open.value = null

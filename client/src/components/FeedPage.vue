@@ -38,8 +38,15 @@ const save = () => cache.set(cacheKey(), { items: items.value, next: next.value 
 // Recharger (après une modif, au retour dans l'appli…) sans perdre ce qui est chargé : la première page remplace
 // le haut de la liste (nouveautés, likes à jour, consos supprimées), la suite déjà chargée reste en dessous.
 // Les éléments gardent leur clé : rien ne bouge à l'écran, sauf ce qui arrive en haut.
+// Réponses arrivées en retard : celle d'un autre fil (changé pendant le chargement) ou d'un rechargement dépassé par un
+// plus récent est ignorée, sinon elle se mêlerait à la liste (et au cache) du fil affiché.
+let gen = 0 // change avec le fil
+let loadSeq = 0
 async function load({ reset = false } = {}) {
+  const g = gen
+  const s = ++loadSeq
   const feed = await api(`/feed?limit=20${q()}`).catch(() => null)
+  if (g !== gen || s !== loadSeq) return
   if (feed) {
     const fresh = feed.items
     const seen = new Set(fresh.map((i) => i.id))
@@ -56,6 +63,8 @@ async function load({ reset = false } = {}) {
 }
 watch(() => ui.refresh, () => load())
 watch(scope, (v) => {
+  gen++
+  loadingMore.value = false
   try { localStorage.setItem('feed-scope', v) } catch {}
   const c = cache.get(cacheKey())
   items.value = c?.items ?? []
@@ -75,8 +84,10 @@ onMounted(async () => {
 async function more() {
   if (!next.value || loadingMore.value) return
   loadingMore.value = true
+  const g = gen
   try {
     const feed = await api(`/feed?limit=20&before=${next.value}${q()}`)
+    if (g !== gen) return
     const seen = new Set(items.value.map((i) => i.id))
     animate.value = false
     items.value = [...items.value, ...feed.items.filter((i) => !seen.has(i.id))]
@@ -85,9 +96,9 @@ async function more() {
     await nextTick()
     animate.value = true
   } finally {
-    loadingMore.value = false
+    if (g === gen) loadingMore.value = false
   }
-  nearEnd() && more() // page courte, ou défilement rapide : la suite tout de suite
+  if (g === gen && nearEnd()) more() // page courte, ou défilement rapide : la suite tout de suite
 }
 
 // Chargement au fil du défilement : la suite arrive quand on approche du bas (un écran avant).

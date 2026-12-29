@@ -20,7 +20,11 @@ const input = ref(null)
 let timer, seq = 0
 watch(q, (v) => {
   clearTimeout(timer)
-  if (!v.trim()) return (res.value = { users: [], products: [] })
+  if (!v.trim()) {
+    seq++ // une recherche encore en route ne remettra pas ses résultats sous un champ vide
+    loading.value = false
+    return (res.value = { users: [], products: [] })
+  }
   loading.value = true
   timer = setTimeout(async () => {
     const s = ++seq

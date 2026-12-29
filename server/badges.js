@@ -1,3 +1,4 @@
+import { SANS_ALCOOL } from './titles.js'
 // Badges : calculés à partir de l'historique d'une personne (fonction pure, testée unitairement).
 // group = rubrique de l'onglet Badges ; secret = description cachée tant qu'on ne l'a pas.
 const units = (d) => d.cl * d.abv * 0.008
@@ -135,20 +136,37 @@ export const BADGES = [
 ]
 
 // Formateurs de dates par fuseau : les créer coûte cher (c'était l'essentiel du calcul des succès), on les garde
-const formatters = new Map()
-const fmtIn = (tz) => {
-  if (!formatters.has(tz)) formatters.set(tz, new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
-  return formatters.get(tz)
-}
 /** « HH:MM » local d'un instant dans un fuseau */
-const hmIn = (ms, tz) => fmtIn(tz).format(ms)
+const hmIn = (ms, tz) => localIn(ms, tz).slice(12, 17)
 /** Heure locale (0-23) d'un instant dans un fuseau */
 export const hourIn = (ms, tz) => Number(hmIn(ms, tz).slice(0, 2))
-// Journée (AAAA-MM-JJ) d'un instant : jusqu'à 6h du matin, c'est encore la veille (comme partout dans l'appli)
-const dayFormatters = new Map()
-const dayIn = (ms, tz) => {
-  if (!dayFormatters.has(tz)) dayFormatters.set(tz, new Intl.DateTimeFormat('en-CA', { timeZone: tz }))
-  return dayFormatters.get(tz).format(ms - 6 * 3600e3)
+// Journée (AAAA-MM-JJ) d'un instant : jusqu'à 6h du matin (heure locale), c'est encore la veille (comme partout dans
+// l'appli). En heure locale, pas « l'instant moins 6 h » : les nuits de changement d'heure, ça décalerait d'une heure.
+// Date et heure locales d'un instant, « 2026-03-28, 05:07 » (un seul appel Intl, le plus coûteux du calcul des succès)
+const localFormatters = new Map()
+const localIn = (ms, tz) => {
+  if (!localFormatters.has(tz)) {
+    localFormatters.set(tz, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
+  }
+  return localFormatters.get(tz).format(ms)
+}
+// « 2026-03-28, 05:07 » → journée de la soirée (avant 6h : la veille)
+const nightOfLocal = (s) => {
+  const day = s.slice(0, 10)
+  if (Number(s.slice(12, 14)) >= 6) return day
+  return new Date(Date.parse(`${day}T12:00:00Z`) - 864e5).toISOString().slice(0, 10)
+}
+export const dayIn = (ms, tz) => nightOfLocal(localIn(ms, tz))
+// Deux instants, l'un de a, l'autre de b, à moins de `win` ms d'écart ? (tri puis balayage, pas toutes les paires)
+const near = (a, b, win) => {
+  const x = [...a].sort((p, q) => p - q)
+  const y = [...b].sort((p, q) => p - q)
+  for (let i = 0, j = 0; i < x.length && j < y.length;) {
+    if (Math.abs(x[i] - y[j]) <= win) return true
+    if (x[i] < y[j]) i++
+    else j++
+  }
+  return false
 }
 /**
  * Conso notée après coup : saisie pendant une autre journée que celle où elle a été bue (« samedi », noté dimanche).
@@ -170,6 +188,15 @@ const PASTIS = /pastis|ricard|\b51\b|pernod/i
  *   got = clés des badges obtenus ; progress = [où on en est, objectif] des badges chiffrés (pas les secrets)
  */
 export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Europe/Paris', social = {} }) {
+  // Heure locale de chaque conso, calculée une fois (elle sert à plusieurs succès)
+  const localMemo = new Map()
+  const local = (d) => {
+    let v = localMemo.get(d)
+    if (v === undefined) localMemo.set(d, (v = localIn(d.at, tz)))
+    return v
+  }
+  const late = (d) => nightOfLocal(local(d)) !== d.day
+  const hm = (d) => local(d).slice(12, 17)
   const got = new Set()
   const progress = {}
   const add = (key, ok) => ok && got.add(key)
@@ -178,7 +205,10 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
     progress[key] = [Math.min(Math.floor(cur * 10) / 10, target), target]
     add(key, cur >= target)
   }
-  const drinks = all.filter((d) => d.abv > 0)
+  // Alcool : au-delà de 1,2 % (une bière sans alcool n'en est pas un), même règle que les pauses et les titres
+  const drinks = all.filter((d) => d.abv > SANS_ALCOOL)
+  // Un vrai endroit (pas un lieu générique : « Au travail », « Dans la rue »… ne font ni tournée des bars ni QG)
+  const spot = (d) => (d.place_id && !d.generic ? d.place_id : null)
   const byDay = new Map()
   for (const d of drinks) (byDay.get(d.day) ?? byDay.set(d.day, []).get(d.day)).push(d)
   const water = extras.filter((e) => e.kind === 'eau')
@@ -204,9 +234,9 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
   goal('tonneau', drinks.reduce((s, d) => s + d.cl, 0) / 100, 100) // en litres
 
   // Horaires (heure locale) : seulement les consos notées sur le moment (l'heure d'une conso notée après coup est fausse)
-  const timed = drinks.filter((d) => !isLate(d, tz))
+  const timed = drinks.filter((d) => !late(d))
   for (const d of timed) {
-    const hhmm = hmIn(d.at, tz)
+    const hhmm = hm(d)
     const h = Number(hhmm.slice(0, 2))
     add('couchetard', h >= 3 && h < 6)
     add('apero', h >= 6 && h < 17)
@@ -227,11 +257,11 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
     best.cocktail = Math.max(best.cocktail, n('cocktail'))
     best.vin = Math.max(best.vin, n('vin'))
     best.units = Math.max(best.units, u)
-    best.places = Math.max(best.places, new Set(list.map((d) => d.place_id).filter(Boolean)).size)
+    best.places = Math.max(best.places, new Set(list.map(spot).filter(Boolean)).size)
     add('suspect', u > 30)
     add('pilepoil', Math.round(u * 10) === 100)
     add('lundi', weekday(day) === 0 && u >= 5)
-    const ats = list.filter((d) => !isLate(d, tz)).map((d) => d.at)
+    const ats = list.filter((d) => !late(d)).map((d) => d.at)
     add('marathon', ats.length > 1 && Math.max(...ats) - Math.min(...ats) >= 8 * 3600e3)
     add('sage', list.length >= 3 && (waterByDay.get(day) ?? 0) >= list.length)
     const [, m, dom] = day.split('-').map(Number)
@@ -323,8 +353,8 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
   goal('reacteur', cafTotal, 50)
   // Succès liés à l'heure : une vraie dose (café, énergisant, cola…), pas une trace (Kahlúa d'un Russe noir)
   for (const d of caf) {
-    if (d.caffeine < MIN_CAF_TIMED || isLate(d, tz)) continue
-    const h = hourIn(d.at, tz)
+    if (d.caffeine < MIN_CAF_TIMED || late(d)) continue
+    const h = Number(hm(d).slice(0, 2))
     add('levetot', h >= 5 && h < 7)
     add('nuitblanche', h >= 1 && h < 5)
   }
@@ -333,11 +363,11 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
   add('capitaine', [...softDays].some(([day, n]) => n >= 3 && !byDay.has(day)))
 
   // Lieux
-  const places = new Set(drinks.map((d) => d.place_id).filter(Boolean))
+  const places = new Set(drinks.map(spot).filter(Boolean))
   goal('sortie', places.size, 5)
   goal('nomade', places.size, 15)
   const daysAt = new Map()
-  for (const d of drinks) if (d.place_id && !d.home) (daysAt.get(d.place_id) ?? daysAt.set(d.place_id, new Set()).get(d.place_id)).add(d.day)
+  for (const d of drinks) if (spot(d) && !d.home) (daysAt.get(d.place_id) ?? daysAt.set(d.place_id, new Set()).get(d.place_id)).add(d.day)
   goal('qg', Math.max(0, ...[...daysAt.values()].map((s) => s.size)), 20)
   goal('casanier', drinks.filter((d) => d.home).length, 30)
 
@@ -367,10 +397,9 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
   goal('empire', wins, 50)
 
   // Secrets (pas de progression : ça les trahirait)
-  const cafes = all.filter((d) => d.cat === 'chaud' && !isLate(d, tz))
-  add('irish', timed.filter((d) => d.cat === 'fort' || d.cat === 'shot').some((f) => cafes.some((c) => Math.abs(c.at - f.at) <= 10 * 60e3)))
-  const smokeAts = smokes.map((e) => e.at)
-  add('cafeclope', cafes.some((c) => smokeAts.some((at) => Math.abs(c.at - at) <= 5 * 60e3)))
+  const cafeAts = all.filter((d) => d.cat === 'chaud' && !late(d)).map((d) => d.at)
+  add('irish', near(cafeAts, timed.filter((d) => d.cat === 'fort' || d.cat === 'shot').map((d) => d.at), 10 * 60e3))
+  add('cafeclope', near(cafeAts, smokes.map((e) => e.at), 5 * 60e3))
   const same = new Map()
   for (const d of drinks) same.set(d.name.toLowerCase(), (same.get(d.name.toLowerCase()) ?? 0) + 1)
   add('fidele', [...same.values()].some((n) => n >= 50))

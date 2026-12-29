@@ -5,7 +5,7 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypt
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import * as webpush from 'web-push'
-import { computeBadges, computeBadgeState, BADGES, GROUPS, isLate } from './badges.js'
+import { computeBadges, computeBadgeState, BADGES, GROUPS, isLate, dayIn } from './badges.js'
 import { computeTitles, TITLES, SANS_ALCOOL } from './titles.js'
 
 // Chaque conso est enregistrée avec son volume et son degré : le score vient de l'alcool pur réellement bu.
@@ -580,7 +580,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     credited INTEGER NOT NULL DEFAULT 0, -- réussie et comptée pour les titres
     created_at INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS pauses_user ON pauses(user_id, id)`)
+  CREATE INDEX IF NOT EXISTS pauses_user ON pauses(user_id, id);
+  CREATE INDEX IF NOT EXISTS pauses_broke ON pauses(broke_drink_id)`)
   addCols('pauses', [['credited', 'INTEGER NOT NULL DEFAULT 0'], ['quit_day', 'TEXT'], ['quit_at', 'INTEGER'], ['private', 'INTEGER NOT NULL DEFAULT 0']])
   // shown = annoncé dans le fil d'activité (0 pour ceux enregistrés en silence : déjà là avant, pas « nouveaux »)
   if (!db.prepare('PRAGMA table_info(user_badges)').all().some((c) => c.name === 'shown')) {
@@ -684,7 +685,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     if (h && h.reset > Date.now()) h.n++
     else hits.set(key, { n: 1, reset: Date.now() + windowMs })
   }
-  const LIMITS = { loginFail: [30, 15 * 60e3], register: [10, 3600e3], joinFail: [20, 3600e3] }
+  const LIMITS = { loginFail: [30, 15 * 60e3], loginName: [100, 3600e3], register: [10, 3600e3], joinFail: [20, 3600e3] }
   const blocked = (kind, req) => overLimit(`${kind}:${req.ip}`, LIMITS[kind][0])
   const count = (kind, req) => hit(`${kind}:${req.ip}`, LIMITS[kind][1])
   const purge = setInterval(() => {
@@ -714,6 +715,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   const placeRow = db.prepare('SELECT pl.name, pl.home_of, u.name AS owner FROM places pl LEFT JOIN users u ON u.id = pl.home_of WHERE pl.id = ?')
   const homeMembers = db.prepare('SELECT u.id, u.name, u.avatar_v FROM home_members hm JOIN users u ON u.id = hm.user_id WHERE hm.place_id = ? ORDER BY hm.joined_at, u.id')
   const andList = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} et ${names.at(-1)}`)
+  // Un habitant au profil privé que `who` ne voit pas n'est pas nommé (« Chez Max et 1 autre », « Un chez-soi »).
   const labelOf = (id, who) => {
     const r = id == null ? null : placeRow.get(id)
     if (!r) return null
@@ -721,10 +723,18 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const members = homeMembers.all(id)
     if (members.some((m) => m.id === who)) return 'Chez moi'
     if (!/^chez moi$/i.test(r.name)) return r.name
-    if (!members.length) return r.home_of === who ? 'Mon ancien chez-moi' : `Ancien chez ${r.owner}`
-    return `Chez ${andList(members.map((m) => m.name))}`
+    if (!members.length) return r.home_of === who ? 'Mon ancien chez-moi' : seesUser(who, r.home_of) ? `Ancien chez ${r.owner}` : 'Un ancien chez-soi'
+    const shown = members.filter((m) => seesUser(who, m.id)).map((m) => m.name)
+    const hidden = members.length - shown.length
+    if (!shown.length) return 'Un chez-soi'
+    return `Chez ${andList(hidden ? [...shown, `${hidden} autre${hidden > 1 ? 's' : ''}`] : shown)}`
   }
   db.function('place_label', (id) => labelOf(id, viewer))
+  // Comme SEES (plus bas), pour un spectateur donné : `who` voit-il le profil de `target` ?
+  const seesStmt = db.prepare(`SELECT 1 FROM users u WHERE u.id = :t AND (u.id = :w OR u.private = 0
+    OR u.id IN (SELECT m2.user_id FROM group_members m1 JOIN group_members m2 ON m2.group_id = m1.group_id WHERE m1.user_id = :w)
+    OR u.id IN (SELECT followee_id FROM follows WHERE follower_id = :w AND pending = 0))`)
+  const seesUser = (who, target) => !!seesStmt.get({ w: who, t: target })
   // J'y habite (sa position et son adresse ne sont montrées qu'à ses habitants)
   const livesIn = db.prepare('SELECT 1 FROM home_members WHERE place_id = ? AND user_id = ?')
   db.function('my_home', (id) => (id != null && livesIn.get(id, viewer) ? 1 : 0))
@@ -819,9 +829,9 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   const historyOf = (userId) => ({
     drinks: db.prepare(`
       SELECT d.day, d.at, d.name, d.cat, d.cl, d.abv, d.caffeine, d.rating, d.review, d.photo_key IS NOT NULL AS photo, d.place_id,
-        pl.home_of IS NOT NULL AS home
+        pl.home_of IS NOT NULL AS home, pl.home_of IS NULL AND pl.name IN (${GENERIC_PLACES.map(() => '?').join(',')}) AS generic
       FROM drinks d LEFT JOIN places pl ON pl.id = d.place_id WHERE d.user_id = ?
-    `).all(userId),
+    `).all(...GENERIC_PLACES, userId),
     extras: db.prepare('SELECT day, at, kind FROM extras WHERE user_id = ?').all(userId),
     social: {
       comments: db.prepare('SELECT COUNT(*) AS n FROM drink_comments WHERE user_id = ?').get(userId).n,
@@ -843,6 +853,17 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs(user_id);`)
+  // Index ajoutés après coup (créés au démarrage s'ils manquent : rapide, sans toucher aux données)
+  //  - fil d'activité : les dernières consos de quelques personnes, dans l'ordre ;
+  //  - notifications retirées avec leur conso, leur commentaire ou leur auteur ; chez-soi d'une personne.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS drinks_user_at ON drinks(user_id, at, id);
+    CREATE INDEX IF NOT EXISTS drinks_place_at ON drinks(place_id, at, id);
+    CREATE INDEX IF NOT EXISTS notifications_drink ON notifications(drink_id);
+    CREATE INDEX IF NOT EXISTS notifications_comment ON notifications(comment_id);
+    CREATE INDEX IF NOT EXISTS notifications_actor ON notifications(actor_id);
+    CREATE INDEX IF NOT EXISTS places_home_of ON places(home_of);
+  `)
   const pushOn = !!(push?.publicKey && push?.privateKey)
   if (pushOn && !push.send) webpush.setVapidDetails(push.subject || 'mailto:ardoise@example.com', push.publicKey, push.privateKey)
   const pushSend = push?.send ?? ((sub, body, opts) => webpush.sendNotification(sub, body, opts)) // `send` : remplaçable (tests)
@@ -891,8 +912,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   }
 
   // Journée en cours (jusqu'à 6h on compte la veille) : les victoires comptent les journées terminées
-  const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz })
-  const todayDay = () => dayFmt.format(now() - 6 * 3600e3)
+  const todayDay = () => dayIn(now(), tz)
   // Victoires pour les succès : la meilleure de ses bandes
   const bestWins = (userId) => Math.max(0, ...db.prepare('SELECT group_id FROM group_members WHERE user_id = ?').all(userId)
     .map(({ group_id }) => winsMap(todayDay(), group_id)[userId] || 0))
@@ -1046,15 +1066,19 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
 
   app.post('/api/login', (req, res) => {
     const name = String(req.body.name || '').trim()
-    const key = `login:${name.toLowerCase()}`
+    // Blocage par pseudo ET connexion : quelqu'un qui se trompe exprès sur mon pseudo ne m'empêche pas de me connecter de
+    // chez moi. Plafond par pseudo toutes connexions confondues, bien plus haut, contre un essai réparti sur plein d'IP.
+    const key = `login:${name.toLowerCase()}:${req.ip}`
     const wait = lockedFor(key)
     if (wait) return bad(res, lockedMsg(wait), 429)
     if (blocked('loginFail', req)) return bad(res, "Trop d'essais depuis cette connexion, réessaie dans 15 min", 429)
+    if (overLimit(`loginName:${name.toLowerCase()}`, LIMITS.loginName[0])) return bad(res, 'Trop d’essais sur ce pseudo, réessaie dans une heure', 429)
     const user = db.prepare('SELECT * FROM users WHERE name = ?').get(name)
     const ok = checkPin(String(req.body.pin || ''), user?.pin_hash ?? DUMMY_HASH)
     if (!user || !ok) {
       recordFail(key)
       count('loginFail', req)
+      hit(`loginName:${name.toLowerCase()}`, LIMITS.loginName[1])
       return bad(res, 'Pseudo ou PIN incorrect', 401)
     }
     attempts.delete(key)
@@ -1332,7 +1356,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     }
     const chez = /^chez (.+)$/i.exec(name)
     const owner = chez && db.prepare('SELECT id FROM users WHERE name = ? COLLATE NOCASE').get(chez[1].trim())
-    const other = owner && homeOf(owner.id)
+    const other = owner && seesUser(userId, owner.id) && homeOf(owner.id)
     if (other && canSeePlace.get(other, userId)) return other
     const mine = db.prepare('SELECT id FROM places WHERE name = ? AND private = 1 AND created_by = ? AND home_of IS NULL').get(name, userId)
     let id = mine?.id
@@ -1457,7 +1481,11 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     }
     if ('photo' in log) log.photo_key = log.photo ? photoKey() : null
     if ('place' in log) {
-      log.place_id = placeIdFor(log.place, owner, placeOpts(req))
+      // Lieu vide envoyé par quelqu'un qui ne voit pas le lieu actuel (admin hors de la bande, lieu privé plus partagé
+      // avec lui) : son écran le montrait vide, ce n'est pas une demande de le retirer
+      const cur = db.prepare('SELECT place_id FROM drinks WHERE id = ?').get(id)?.place_id
+      if (!log.place && cur != null && !canSeePlace.get(cur, viewer)) delete log.place
+      else log.place_id = placeIdFor(log.place, owner, placeOpts(req))
       delete log.place
     }
     const keys = Object.keys(log)
@@ -1492,11 +1520,14 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const ids = req.query.scope === 'follow'
       ? [req.user.id, ...db.prepare('SELECT followee_id FROM follows WHERE follower_id = ? AND pending = 0').all(req.user.id).map((r) => r.followee_id)]
       : req.memberIds
+    // La page d'abord (index drinks_user_at), les colonnes coûteuses (lieu, compteurs) ensuite, pour ses seules lignes
     const rows = db.prepare(`
-      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM drinks d
+      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM (
+        SELECT id FROM drinks WHERE user_id IN (${ids.map(() => '?').join(',')}) ${cursor ? 'AND (at < ? OR (at = ? AND id < ?))' : ''}
+        ORDER BY at DESC, id DESC LIMIT ?
+      ) page JOIN drinks d ON d.id = page.id
       JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.id = d.product_id
-      WHERE d.user_id IN (${ids.map(() => '?').join(',')}) ${cursor ? 'AND (d.at < ? OR (d.at = ? AND d.id < ?))' : ''}
-      ORDER BY d.at DESC, d.id DESC LIMIT ?
+      ORDER BY d.at DESC, d.id DESC
     `).all(...ids, ...(cursor ? [bAt, bAt, bId] : []), limit + 1)
     const more = rows.length > limit
     const logs = rows.slice(0, limit).map(logOut)
@@ -1660,6 +1691,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const span = (Date.parse(until) - Date.parse(start)) / 864e5
     if (span < 0) return bad(res, 'La fin de la pause doit venir après son début')
     if (span > 366) return bad(res, 'Une pause d’un an maximum')
+    // Pas de pause qui commence dans le passé (hier toléré : décalage d'horloge, soirée qui déborde)
+    if (!live && from < shiftDay(todayDay(), -1)) return bad(res, 'Une pause commence aujourd’hui (ou plus tard)')
     if (live && until < live.until_day) return bad(res, 'Une pause se prolonge, mais ne se raccourcit pas')
     if (live) db.prepare('UPDATE pauses SET until_day = ?, private = ? WHERE id = ?').run(until, priv ? 1 : 0, live.id)
     else db.prepare('INSERT INTO pauses (user_id, from_day, until_day, private, created_at) VALUES (?, ?, ?, ?, ?)').run(req.user.id, from, until, priv ? 1 : 0, now())
@@ -1688,10 +1721,18 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   }
   // Pause finie sans craquer, pas encore comptée : titres à débloquer (« Moine »…). Rien ne se passe à la fin d'une pause
   // (pas de tâche de fond) : on le fait à l'ouverture de l'appli (GET /me) ou en regardant son profil.
+  // Un verre d'alcool noté après coup sur une journée de la pause (pas vu par breakPause, qui ne regarde que la pause
+  // en cours) : elle est cassée par ce verre-là, pas réussie.
   const creditPauses = (userId) => {
-    const { changes } = db.prepare('UPDATE pauses SET credited = 1 WHERE user_id = ? AND credited = 0 AND broke_drink_id IS NULL AND quit_day IS NULL AND until_day < ?')
-      .run(userId, todayDay())
-    if (changes) syncBadges(userId)
+    const due = db.prepare('SELECT id, from_day, until_day FROM pauses WHERE user_id = ? AND credited = 0 AND broke_drink_id IS NULL AND quit_day IS NULL AND until_day < ?')
+      .all(userId, todayDay())
+    if (!due.length) return
+    for (const p of due) {
+      const drank = db.prepare('SELECT id FROM drinks WHERE user_id = ? AND abv > ? AND day BETWEEN ? AND ? ORDER BY at, id LIMIT 1').get(userId, SANS_ALCOOL, p.from_day, p.until_day)
+      if (drank) db.prepare('UPDATE pauses SET broke_drink_id = ? WHERE id = ?').run(drank.id, p.id)
+      else db.prepare('UPDATE pauses SET credited = 1 WHERE id = ?').run(p.id)
+    }
+    syncBadges(userId)
   }
   // Conso corrigée (plus d'alcool, autre journée) : si c'est elle qui avait cassé la pause, la pause reprend
   const recheckPause = (drinkId) => {
@@ -1863,10 +1904,11 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   app.get('/api/ranks', auth, (req, res) => {
     // (seulement les succès qui existent encore : même total que la page profil)
     const keys = BADGES.map((b) => b.key)
-    const counts = Object.fromEntries(db.prepare(`SELECT user_id, COUNT(*) AS n FROM user_badges WHERE key IN (${keys.map(() => '?').join(',')}) GROUP BY user_id`)
-      .all(...keys).map((r) => [r.user_id, r.n]))
+    // (pas les profils privés que je ne vois pas : leur palier et leur titre en disent trop)
+    const counts = Object.fromEntries(db.prepare(`SELECT user_id, COUNT(*) AS n FROM user_badges WHERE key IN (${keys.map(() => '?').join(',')})
+      AND ${SEES('user_id')} GROUP BY user_id`).all(...keys).map((r) => [r.user_id, r.n]))
     // Titre affiché de chacun (choisi et débloqué)
-    const titles = Object.fromEntries(db.prepare('SELECT u.id, u.title FROM users u JOIN user_titles t ON t.user_id = u.id AND t.key = u.title').all()
+    const titles = Object.fromEntries(db.prepare(`SELECT u.id, u.title FROM users u JOIN user_titles t ON t.user_id = u.id AND t.key = u.title WHERE ${SEES('u.id')}`).all()
       .map((r) => [r.id, TITLE.get(r.title)?.label]).filter(([, l]) => l))
     res.json({ total: BADGES.length, counts, titles })
   })
@@ -1949,8 +1991,9 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   })
   app.put('/api/comments/:id/like', auth, (req, res) => {
     const id = Number(req.params.id)
-    const c = db.prepare('SELECT user_id, drink_id FROM drink_comments WHERE id = ?').get(id)
-    if (!c) return bad(res, 'Commentaire introuvable', 404)
+    const c = db.prepare('SELECT c.user_id, c.drink_id, d.user_id AS owner FROM drink_comments c JOIN drinks d ON d.id = c.drink_id WHERE c.id = ?').get(id)
+    // Comme la conso elle-même : introuvable pour qui ne la voit pas
+    if (!c || !canSee(c.owner)) return bad(res, 'Commentaire introuvable', 404)
     const { changes } = db.prepare('INSERT OR IGNORE INTO comment_likes (comment_id, user_id, at) VALUES (?, ?, ?)').run(id, req.user.id, now())
     if (changes) notify(c.user_id, req.user.id, 'comment_like', { drinkId: c.drink_id, commentId: id })
     res.json(commentLikeState(id, req.user.id))
@@ -2049,11 +2092,13 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     if (!pl) return bad(res, 'Lieu introuvable', 404)
     const { home_of, ...place } = pl
     // Un chez-soi : ses habitants (et, pour eux, les invitations en attente et le nom choisi)
-    const members = home_of ? homeMembers.all(id) : []
-    const owner = home_of && !members.length ? db.prepare('SELECT id, name, avatar_v FROM users WHERE id = ?').get(home_of) : null
-    const lives = members.some((m) => m.id === req.user.id)
+    // (habitants au profil privé que je ne vois pas : comptés, pas nommés)
+    const all = home_of ? homeMembers.all(id) : []
+    const members = all.filter((m) => canSee(m.id))
+    const owner = home_of && !all.length && canSee(home_of) ? db.prepare('SELECT id, name, avatar_v FROM users WHERE id = ?').get(home_of) : null
+    const lives = all.some((m) => m.id === req.user.id)
     const household = home_of ? {
-      members, lives,
+      members, hidden: all.length - members.length, lives,
       custom_name: ((n) => (/^chez moi$/i.test(n) ? null : n))(db.prepare('SELECT name FROM places WHERE id = ?').get(id).name),
       ...(lives && { invites: db.prepare('SELECT u.id, u.name, u.avatar_v FROM home_invites i JOIN users u ON u.id = i.user_id WHERE i.place_id = ? ORDER BY i.at').all(id) }),
     } : null
@@ -2071,9 +2116,11 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       WHERE d.place_id = ? AND ${SEES('u.id')} GROUP BY u.id ORDER BY count DESC, last_at DESC LIMIT 30
     `).all(id)
     const logs = db.prepare(`
-      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM drinks d
+      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM (
+        SELECT id FROM drinks WHERE place_id = ? AND ${SEES('user_id')} ORDER BY at DESC, id DESC LIMIT 30
+      ) page JOIN drinks d ON d.id = page.id
       JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.id = d.product_id
-      WHERE d.place_id = ? AND ${SEES('d.user_id')} ORDER BY d.at DESC, d.id DESC LIMIT 30
+      ORDER BY d.at DESC, d.id DESC
     `).all(id)
     res.json({ ...place, owner, household, creator, ...stats, drinks, people, recent: logs.map(logOut) })
   })
@@ -2252,7 +2299,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
           db.prepare('UPDATE drinks SET place_id = ? WHERE place_id = ?').run(inv.place_id, old)
           db.prepare('DELETE FROM places WHERE id = ?').run(old)
         }
-        // sinon : mon ancien chez-soi reste, avec son historique
+        // sinon : mon ancien chez-soi reste, avec son historique ; sans aucun verre, il n'a rien à garder
+        else if (!db.prepare('SELECT 1 FROM drinks WHERE place_id = ? LIMIT 1').get(old)) db.prepare('DELETE FROM places WHERE id = ?').run(old)
       }
       db.prepare('INSERT OR IGNORE INTO home_members (place_id, user_id, joined_at) VALUES (?, ?, ?)').run(inv.place_id, me, now())
       db.prepare('DELETE FROM home_invites WHERE place_id = ? AND user_id = ?').run(inv.place_id, me)
@@ -2351,7 +2399,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     const hm = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     const minOf = (at) => { const [h, m] = hm.format(at).split(':').map(Number); return (h % 24) * 60 + m }
     // Aujourd'hui (la journée court jusqu'à 6h)
-    const todayDay = dayFmt.format(now() - 6 * 3600e3)
+    const todayDay = dayIn(now(), tz)
     const DAY = 864e5
     const shift = (d, n) => new Date(Date.parse(`${d}T12:00:00Z`) + n * DAY).toISOString().slice(0, 10)
     const r1 = (n) => round1(n)
@@ -2509,6 +2557,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       JOIN users u ON u.id = b.user_id
       JOIN places pl ON pl.id = a.place_id
       WHERE a.user_id = ? AND place_visible(a.place_id) AND (pl.home_of IS NOT NULL OR pl.name NOT IN (${GENERIC_PLACES.map(() => '?').join(',')}))
+        AND ${SEES('b.user_id')} -- un compagnon au profil privé que je ne vois pas : ni lui ni ses sorties
       GROUP BY u.id ORDER BY days DESC, u.name LIMIT 3
     `).all(id, ...GENERIC_PLACES)
 

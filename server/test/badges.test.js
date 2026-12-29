@@ -173,3 +173,32 @@ test('caféine : doses du jour, total, série, horaires, café-clope', () => {
   assert.ok(computeBadges({ drinks: [c], extras: [{ day: '2026-11-02', at: T('2026-11-02T10:04:00+01:00'), kind: 'clope' }] }).has('cafeclope'))
   assert.ok(!computeBadges({ drinks: [c], extras: [{ day: '2026-11-02', at: T('2026-11-02T10:06:00+01:00'), kind: 'clope' }] }).has('cafeclope'))
 })
+
+test('bière sans alcool (≤ 1,2 %) : pas un verre pour les succès, comme pour les pauses', () => {
+  assert.ok(!computeBadges({ drinks: [pinte('2026-11-02', '2026-11-02T21:00:00+01:00', { abv: 0.5 })] }).has('premiere'))
+  assert.ok(computeBadges({ drinks: [pinte('2026-11-02', '2026-11-02T21:00:00+01:00', { abv: 1.3 })] }).has('premiere'))
+})
+
+test('lieux génériques : ni tournée des bars, ni « De sortie »', () => {
+  const at = (h, place_id, generic = false) => pinte('2026-11-02', `2026-11-02T${h}:00:00+01:00`, { place_id, generic })
+  assert.ok(computeBadges({ drinks: [at(19, 1), at(20, 2), at(21, 3)] }).has('tourneebars'))
+  assert.ok(!computeBadges({ drinks: [at(19, 1), at(20, 2, true), at(21, 3, true)] }).has('tourneebars'))
+  const days = (generic) => Array.from({ length: 5 }, (_, i) => pinte(`2026-11-0${i + 1}`, `2026-11-0${i + 1}T21:00:00+01:00`, { place_id: i + 1, generic }))
+  assert.ok(computeBadges({ drinks: days(false) }).has('sortie'))
+  assert.ok(!computeBadges({ drinks: days(true) }).has('sortie'))
+})
+
+test('changement d’heure : la journée bascule à 6h locales, pas une heure avant ou après', () => {
+  // Nuit du passage à l'heure d'hiver (25 octobre 2026) : 5h30 locales, c'est encore la soirée du 24
+  assert.ok(!isLate(pinte('2026-10-24', '2026-10-25T05:30:00+01:00')))
+  // Nuit du passage à l'heure d'été (28 mars 2027) : 6h30 locales, c'est déjà le 28
+  assert.ok(isLate(pinte('2027-03-27', '2027-03-28T06:30:00+02:00')))
+})
+
+test('Irish coffee : café et alcool fort à moins de 10 minutes, dans un sens comme dans l’autre', () => {
+  const cafe = (at) => ({ day: '2026-11-02', at: T(at), name: 'Expresso', cat: 'chaud', cl: 3, abv: 0, caffeine: 80 })
+  const shot = (at) => pinte('2026-11-02', at, { name: 'Whisky', cat: 'fort', cl: 4, abv: 40 })
+  assert.ok(computeBadges({ drinks: [shot('2026-11-02T22:09:00+01:00'), cafe('2026-11-02T22:00:00+01:00')] }).has('irish'))
+  assert.ok(computeBadges({ drinks: [cafe('2026-11-02T22:09:00+01:00'), shot('2026-11-02T22:00:00+01:00')] }).has('irish'))
+  assert.ok(!computeBadges({ drinks: [cafe('2026-11-02T22:11:00+01:00'), shot('2026-11-02T22:00:00+01:00'), cafe('2026-11-02T21:49:00+01:00')] }).has('irish'))
+})

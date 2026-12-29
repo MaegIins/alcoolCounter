@@ -96,10 +96,14 @@ async function toggleFollow() {
 const diary = ref([])
 const diaryMore = ref(false)
 const diaryLoading = ref(false)
+// (numéro de requête : la réponse d'un autre profil, ou d'avant un rechargement, arrivée en retard est ignorée)
+let diarySeq = 0
 async function loadDiary(reset = true) {
+  const s = reset ? ++diarySeq : diarySeq
   diaryLoading.value = true
   try {
     const r = await api(`/users/${props.userId}/diary?limit=40&offset=${reset ? 0 : diary.value.length}`)
+    if (s !== diarySeq) return
     diary.value = reset ? r.items : [...diary.value, ...r.items]
     diaryMore.value = r.more
   } catch (e) {

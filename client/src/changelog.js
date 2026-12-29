@@ -6,6 +6,20 @@ import { reactive } from 'vue'
 export const CHANGELOG = [
   {
     date: '2026-12-29',
+    title: 'Corrections et petits réglages',
+    items: [
+      'Une pause commence aujourd’hui (ou hier, au plus tôt) : plus de pause datée dans le passé. Et un verre noté après coup pendant ta pause compte bien comme un craquage.',
+      'Les bières sans alcool (1,2 % ou moins) ne comptent plus pour les succès, comme pour les pauses et les titres.',
+      'Les lieux génériques (Au travail, Dans la rue, En manif…) ne comptent plus pour « De sortie », « Nomade », « QG » ni la tournée des bars.',
+      'Les nuits de changement d’heure, la journée bascule bien à 6 h.',
+      'Corriger une conso ne lui retire plus son lieu par erreur.',
+      'Les profils privés que tu ne suis pas restent privés partout : compagnons de verre, habitants d’un logis, paliers et titres.',
+      'Quelqu’un qui se trompe exprès de code sur ton pseudo ne t’empêche plus de te connecter.',
+      'L’activité et La carte se chargent plus vite.',
+    ],
+  },
+  {
+    date: '2026-12-29',
     title: 'L’activité tient en place',
     items: [
       'La suite de l’activité se charge toute seule quand tu approches du bas, sans que la page saute.',
