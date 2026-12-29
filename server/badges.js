@@ -62,7 +62,7 @@ export const BADGES = [
   { key: 'juillet', group: 'calendrier', icon: '🎇', label: '14 Juillet', desc: 'Un verre le jour de la fête nationale' },
   { key: 'musique', group: 'calendrier', icon: '🎸', label: 'Fête de la musique', desc: 'Un verre le 21 juin' },
   { key: 'beaujolais', group: 'calendrier', icon: '🍇', label: 'Beaujolais nouveau', desc: 'Du vin le 3e jeudi de novembre' },
-  { key: 'dryjanuary', group: 'calendrier', icon: '🧊', label: 'Janvier sec', desc: 'Aucun verre d’alcool de tout le mois de janvier (en ayant bu avant et après)' },
+  { key: 'dryjanuary', group: 'calendrier', icon: '🧊', label: 'Janvier sec', desc: '30 jours d’affilée sans alcool, commencés entre le 1er et le 7 janvier (en ayant bu avant et après)' },
   // Bière
   { key: 'brasseur', group: 'biere', icon: '🍺', label: 'Brasseur', desc: '100 bières' },
   { key: 'tourdesbieres', group: 'biere', icon: '🌍', label: 'Tour des bières', desc: '10 bières différentes' },
@@ -268,10 +268,16 @@ export function computeBadgeState({ drinks: all, extras = [], wins = 0, tz = 'Eu
   add('weekend', days.some((d) => weekday(d) === 4 && has.has(new Date((dayNum(d) + 1) * 864e5).toISOString().slice(0, 10)) && has.has(new Date((dayNum(d) + 2) * 864e5).toISOString().slice(0, 10))))
   goal('septjours', new Set(days.map(weekday)).size, 7)
   goal('annee', new Set(days.map((d) => d.slice(5, 7))).size, 12)
-  if (days.length) {
-    const [first, last] = [days[0], days.at(-1)]
-    for (let y = Number(first.slice(0, 4)); y <= Number(last.slice(0, 4)); y++) {
-      add('dryjanuary', first < `${y}-01-01` && last > `${y}-01-31` && !days.some((d) => d.startsWith(`${y}-01-`)))
+  // Janvier sec : 30 jours sans alcool qui commencent entre le 1er et le 7 janvier. Le départ le plus tôt possible est le
+  // lendemain du dernier verre d'avant (pas avant le 1er) : il faut avoir bu avant le 7, puis plus rien pendant 30 jours,
+  // et avoir rebu ensuite (le succès tombe à ce verre-là).
+  for (let i = 0; i < days.length - 1; i++) {
+    const [a, b] = [days[i], days[i + 1]]
+    // Chaque janvier entre ces deux verres (plusieurs si on n'a rien noté pendant longtemps)
+    for (let y = Number(a.slice(0, 4)); y <= Number(b.slice(0, 4)); y++) {
+      const jan1 = dayNum(`${y}-01-01`)
+      const start = Math.max(dayNum(a) + 1, jan1)
+      if (start <= jan1 + 6 && dayNum(b) - start >= 30) add('dryjanuary', true)
     }
   }
 

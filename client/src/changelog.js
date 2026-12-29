@@ -5,6 +5,14 @@ import { reactive } from 'vue'
 
 export const CHANGELOG = [
   {
+    date: '2026-12-29',
+    title: 'Janvier sec, version souple',
+    items: [
+      'Le succès « Janvier sec » 🧊 ne demande plus tout le mois pile : 30 jours d’affilée sans alcool, à commencer entre le 1er et le 7 janvier. Le réveillon et la gueule de bois du 1er sont pardonnés.',
+      'Il tombe au premier verre après tes 30 jours (il faut aussi avoir bu avant de commencer).',
+    ],
+  },
+  {
     date: '2026-12-22',
     title: 'Chez nous',
     items: [

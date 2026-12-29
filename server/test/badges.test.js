@@ -86,6 +86,17 @@ test('calendrier : Saint-Patrick avec une bière, beaujolais le 3e jeudi de nove
   const d = (day) => pinte(day, `${day}T21:00:00+01:00`)
   assert.ok(computeBadges({ drinks: ['2025-12-20', '2026-02-03'].map(d) }).has('dryjanuary'))
   assert.ok(!computeBadges({ drinks: ['2025-12-20', '2026-01-15', '2026-02-03'].map(d) }).has('dryjanuary'))
+  // 30 jours sans alcool commencés entre le 1er et le 7 janvier : du 1er au 30, du 5 janvier au 3 février…
+  const dry = (...days) => computeBadges({ drinks: days.map(d) }).has('dryjanuary')
+  assert.ok(dry('2025-12-31', '2026-01-31'))
+  assert.ok(dry('2026-01-04', '2026-02-04'))
+  assert.ok(dry('2026-01-06', '2026-02-06'))
+  assert.ok(!dry('2026-01-07', '2026-02-20')) // bu le 7 : départ le 8, trop tard
+  assert.ok(!dry('2026-01-04', '2026-02-03')) // du 5 janvier au 2 février : 29 jours seulement
+  assert.ok(!dry('2025-12-31', '2026-01-30')) // 29 jours
+  assert.ok(!dry('2026-01-20', '2026-03-01')) // pas de verre avant le 7 janvier
+  assert.ok(!dry('2026-01-02')) // pas encore rebu
+  assert.ok(dry('2025-06-01', '2026-03-01')) // rien noté de juin à mars : le janvier du milieu compte
 })
 
 test('sans alcool : capitaine de soirée, insomnie (les softs ne donnent pas « premier verre »)', () => {
