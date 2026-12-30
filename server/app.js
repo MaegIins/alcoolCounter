@@ -5,7 +5,7 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypt
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import * as webpush from 'web-push'
-import { computeBadges, computeBadgeState, BADGES, GROUPS, isLate, dayIn } from './badges.js'
+import { computeBadgeState, BADGES, GROUPS, isLate, dayIn } from './badges.js'
 import { computeTitles, TITLES, SANS_ALCOOL } from './titles.js'
 
 // Chaque conso est enregistrée avec son volume et son degré : le score vient de l'alcool pur réellement bu.
@@ -705,7 +705,14 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     OR EXISTS (SELECT 1 FROM home_members hm WHERE hm.place_id = pl.id AND hm.user_id = :u)
     OR EXISTS (SELECT 1 FROM place_groups pg JOIN group_members gm ON gm.group_id = pg.group_id WHERE pg.place_id = pl.id AND gm.user_id = :u))`)
   const canSeePlace = { get: (id, u) => canSeePlaceStmt.get({ id, u }) }
-  const lastCl = db.prepare('SELECT cl FROM drinks WHERE product_id = ? AND user_id = ? ORDER BY at DESC, id DESC LIMIT 1')
+  // La carte : mon dernier format de chaque bière (my_cl), sa note, ses favoris, sans relire tous les verres
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS drinks_product_user_at ON drinks(product_id, user_id, at, id);
+    CREATE INDEX IF NOT EXISTS drinks_product_rating ON drinks(product_id, rating);
+    CREATE INDEX IF NOT EXISTS product_favs_product ON product_favs(product_id);
+  `)
+  // (index drinks_product_user_at imposé : celui des consos d'une personne lui ferait relire tous ses verres)
+  const lastCl = db.prepare('SELECT cl FROM drinks INDEXED BY drinks_product_user_at WHERE product_id = ? AND user_id = ? ORDER BY at DESC, id DESC LIMIT 1')
   db.function('my_cl', (pid) => lastCl.get(pid, viewer)?.cl ?? null)
   db.function('viewer_id', () => viewer)
   db.function('place_visible', (id) => (id != null && canSeePlace.get(id, viewer, viewer) ? 1 : 0))
@@ -913,15 +920,35 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
 
   // Journée en cours (jusqu'à 6h on compte la veille) : les victoires comptent les journées terminées
   const todayDay = () => dayIn(now(), tz)
+  // Calculs lourds refaits tant que rien n'a changé (succès d'un profil, victoires d'une bande) : gardés jusqu'à la
+  // prochaine écriture en base (total_changes : toute écriture de l'appli passe par cette connexion) ou au changement
+  // de journée. Les écritures sont rares (une conso, un like…), les consultations nombreuses.
+  const changesStmt = db.prepare('SELECT total_changes() AS n')
+  const untilWrite = (fn) => {
+    let ver = null
+    let memo = new Map()
+    return (...args) => {
+      const v = `${changesStmt.get().n}|${todayDay()}`
+      if (v !== ver) { ver = v; memo = new Map() }
+      const k = args.filter((a) => typeof a !== 'function').join('|')
+      if (!memo.has(k)) memo.set(k, fn(...args))
+      return memo.get(k)
+    }
+  }
   // Victoires pour les succès : la meilleure de ses bandes
   const bestWins = (userId) => Math.max(0, ...db.prepare('SELECT group_id FROM group_members WHERE user_id = ?').all(userId)
     .map(({ group_id }) => winsMap(todayDay(), group_id)[userId] || 0))
   const BADGE = new Map(BADGES.map((b) => [b.key, b]))
+  // Succès d'une personne calculés sur tout son historique (gardés jusqu'à la prochaine écriture, voir untilWrite)
+  // (hist renvoyé aussi : syncTitles s'en sert)
+  const badgeStateOf = untilWrite((userId) => {
+    const hist = historyOf(userId)
+    return { ...computeBadgeState({ ...hist, wins: bestWins(userId) }), hist }
+  })
   // Enregistre les succès nouvellement obtenus et les notifie (une seule fois, même si on les reperd puis regagne).
   // read : déjà fêtés à l'écran (toast après une conso) → la notif arrive lue. silent : pas de notif (remplissage initial).
   const syncBadges = (userId, { read = false, silent = false } = {}) => {
-    const hist = historyOf(userId)
-    const got = computeBadges({ ...hist, wins: bestWins(userId) })
+    const { got, hist } = badgeStateOf(userId)
     const have = new Set(db.prepare('SELECT key FROM user_badges WHERE user_id = ?').all(userId).map((r) => r.key))
     const fresh = BADGES.filter((b) => got.has(b.key) && !have.has(b.key))
     const at = now()
@@ -1773,16 +1800,25 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
         d.product_id, MAX(p.photo_key) AS product_photo_key,
         COUNT(*) AS count, SUM(d.cl * d.abv * 0.008) AS units, ROUND(AVG(d.rating), 1) AS rating, COUNT(d.rating) AS ratings,
         COUNT(d.review) AS reviews, COUNT(d.photo_key) AS photos, MIN(d.day) AS first_day, MAX(d.day) AS last_day, MAX(d.at) AS last_at,
-        (SELECT d2.photo_key FROM drinks d2 WHERE d2.user_id = d.user_id AND d2.photo_key IS NOT NULL
-          AND (CASE WHEN d.product_id IS NOT NULL THEN d2.product_id = d.product_id
-            ELSE d2.product_id IS NULL AND d2.name = d.name COLLATE NOCASE AND d2.cl = d.cl AND d2.abv = d.abv END)
-          ORDER BY d2.at DESC LIMIT 1) AS last_photo_key
+        d.name AS raw_name, d.cl AS raw_cl, d.abv AS raw_abv
       FROM drinks d LEFT JOIN products p ON p.id = d.product_id
       WHERE d.user_id = ?
       GROUP BY d.product_id, CASE WHEN d.product_id IS NULL THEN d.name END COLLATE NOCASE,
         CASE WHEN d.product_id IS NULL THEN d.cl END, CASE WHEN d.product_id IS NULL THEN d.abv END
       ORDER BY count DESC, last_at DESC
     `).all(id)
+    // Dernière photo de chaque boisson, en une passe sur ses consos avec photo (pas une recherche par ligne)
+    // (même regroupement que plus haut : la fiche, sinon nom sans la casse ASCII comme COLLATE NOCASE, volume, degré)
+    const nocase = (t) => t.replace(/[A-Z]/g, (c) => c.toLowerCase())
+    const keyOf = (r) => (r.product_id != null ? `p${r.product_id}` : `n${nocase(r.name)}|${r.cl}|${r.abv}`)
+    const lastPhoto = new Map()
+    for (const r of db.prepare('SELECT product_id, name, cl, abv, photo_key FROM drinks WHERE user_id = ? AND photo_key IS NOT NULL ORDER BY at DESC').all(id)) {
+      if (!lastPhoto.has(keyOf(r))) lastPhoto.set(keyOf(r), r.photo_key)
+    }
+    for (const r of rows) {
+      r.last_photo_key = lastPhoto.get(keyOf({ product_id: r.product_id, name: r.raw_name, cl: r.raw_cl, abv: r.raw_abv })) ?? null
+      delete r.raw_name, delete r.raw_cl, delete r.raw_abv
+    }
     const marked = db.prepare(`
       SELECT p.name, p.cat, p.cl, p.abv, p.id AS product_id, p.photo_key AS product_photo_key, t.created_at AS marked_at
       FROM product_tried t JOIN products p ON p.id = t.product_id WHERE t.user_id = ?
@@ -2364,15 +2400,14 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // se reconnaît à sa fiche ; hors carte, au nom, à la catégorie et au degré.
   app.get('/api/drinks/favorites', auth, (req, res) => {
     res.json(db.prepare(`
-      WITH r AS (
-        SELECT d.*,
-          ROW_NUMBER() OVER w AS rn, COUNT(*) OVER (PARTITION BY COALESCE('p' || d.product_id, 'n' || lower(d.name) || '|' || d.cat || '|' || d.abv)) AS count
-        FROM drinks d WHERE d.user_id = ?
-        WINDOW w AS (PARTITION BY COALESCE('p' || d.product_id, 'n' || lower(d.name) || '|' || d.cat || '|' || d.abv) ORDER BY d.at DESC, d.id DESC)
-      )
+      -- Une ligne par boisson ; ses colonnes sont celles du verre le plus récent (avec MAX, SQLite prend la ligne du max ;
+      -- at * 1e6 + id : à la même milliseconde, le dernier noté)
       SELECT COALESCE(p.name, r.name) AS name, COALESCE(p.cat, r.cat) AS cat, r.cl, COALESCE(p.abv, r.abv) AS abv, r.caffeine,
         r.product_id, p.photo_key AS product_photo_key, r.count
-      FROM r LEFT JOIN products p ON p.id = r.product_id WHERE r.rn = 1
+      FROM (
+        SELECT d.name, d.cat, d.cl, d.abv, d.caffeine, d.product_id, MAX(d.at * 1000000 + d.id) AS at, COUNT(*) AS count FROM drinks d WHERE d.user_id = ?
+        GROUP BY COALESCE('p' || d.product_id, 'n' || lower(d.name) || '|' || d.cat || '|' || d.abv)
+      ) r LEFT JOIN products p ON p.id = r.product_id
       ORDER BY r.count DESC, r.at DESC LIMIT 12
     `).all(req.user.id))
   })
@@ -2380,7 +2415,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Soirées gagnées par personne (ex æquo tous gagnants, au dixième près comme à l'affichage : 15,56 et 15,6
   // s'affichent tous deux « 15,6 »), avant la date donnée (= soirée en cours exclue)
   // Calculé entre les membres de la bande seulement. Journée où personne n'a bu d'alcool : la caféine départage.
-  const winsMap = (before, groupId) => {
+  const insightsCache = untilWrite((_key, make) => make())
+  const winsMap = untilWrite((before, groupId) => {
     const rows = db.prepare(`
       WITH totals AS (
         SELECT user_id, day, ROUND(SUM(${UNITS()}), 1) AS t, SUM(caffeine) AS c FROM drinks
@@ -2393,7 +2429,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       GROUP BY t.user_id
     `).all(isDay(before) ? before : '9999-12-31', groupId)
     return Object.fromEntries(rows.map((w) => [w.user_id, w.wins]))
-  }
+  })
   // Première fois avec les notifs de succès : ceux déjà obtenus sont enregistrés sans notifier
   if (badgesTableNew) {
     db.exec('BEGIN')
@@ -2415,6 +2451,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   app.get('/api/users/:id(\\d+)/insights', auth, groupOrSolo, visibleUser, (req, res) => {
     const id = Number(req.params.id)
     if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) return bad(res, 'Joueur introuvable', 404)
+    // (tout le calcul gardé jusqu'à la prochaine écriture : il dépend de qui regarde, et de sa bande)
+    res.json(insightsCache(`${req.user.id}|${id}|${req.group?.id ?? 0}`, () => {
     const rows = db.prepare('SELECT day, at, name, cat, cl, abv, COALESCE(caffeine, 0) AS caffeine, product_id, rating, place_id FROM drinks WHERE user_id = ? ORDER BY at').all(id)
     const hm = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     const minOf = (at) => { const [h, m] = hm.format(at).split(':').map(Number); return (h % 24) * 60 + m }
@@ -2613,7 +2651,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       }
     }
 
-    res.json({
+    return {
       total: rows.length,
       months: months.map((m) => ({ ...m, units: r1(m.units), caf: Math.round(m.caf) })),
       cats: CATS.map((c) => ({ cat: c, units: r1(cats[c].units), count: cats[c].count, caf: Math.round(cats[c].caf) })).filter((c) => c.count),
@@ -2624,7 +2662,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       trend,
       volume: { litres: r1(cl / 100), pure: Math.round((pure / 100) * 100) / 100, kcal: Math.round(rows.reduce((s, r) => s + unitsOf(r), 0) * 70) },
       critic, explore, places, rhythm, extras, buddies, band,
-    })
+    }
+    }))
   })
 
   app.get('/api/users/:id/stats', auth, groupOrSolo, (req, res) => {
@@ -2677,7 +2716,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       db.prepare(`SELECT COUNT(*) AS n FROM extras WHERE user_id = ? AND kind = ?${d ? ' AND day = ?' : ''}`).get(...[id, kind, d].filter(Boolean)).n
     const wins = req.group ? winsMap(req.query.winsBefore, req.group.id)[id] || 0 : 0
     // Succès : victoires dans sa meilleure bande (pareil quelle que soit la bande de celui qui regarde)
-    const { got: live, progress } = computeBadgeState({ ...historyOf(id), wins: bestWins(id) })
+    const { got: live, progress } = badgeStateOf(id)
     // Même compte que l'anneau partout ailleurs (/api/ranks) : les succès enregistrés, qu'on garde même si on les reperd.
     // Ceux qui viennent de tomber sans être encore enregistrés (synchro paresseuse) le sont tout de suite.
     const kept = () => new Set(db.prepare('SELECT key FROM user_badges WHERE user_id = ?').all(id).map((r) => r.key))
@@ -2751,7 +2790,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Note moyenne et nombre de consos : sur tout le monde (la carte est commune)
   // Bière de la carte : volume « habituel » = celui de mon dernier verre de cette bière (sinon celui de la fiche).
   // C'est ce qui est bu en un tap et présélectionné ; default_cl reste le format de la fiche (pour la modifier).
-  const PRODUCT_COLS = `p.id, p.name, p.cat, COALESCE(CASE WHEN p.cat = 'biere' THEN my_cl(p.id) END, p.cl) AS cl, p.cl AS default_cl,
+  const PRODUCT_COLS = `p.id, p.name, p.cat, p.cl AS cl, p.cl AS default_cl,
     CASE WHEN p.cat = 'biere' THEN my_cl(p.id) END AS my_cl, p.abv, p.caffeine, p.created_by, u.name AS created_by_name, p.photo_key,
     p.maker, p.origin, p.style, p.description,
     (SELECT COUNT(*) FROM product_favs WHERE product_id = p.id) AS favs,
@@ -2762,7 +2801,11 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Mes potes : moi + les membres de toutes mes bandes (pour les avis affichés sur un produit)
   const FRIENDS = `SELECT ? UNION SELECT m2.user_id FROM group_members m1 JOIN group_members m2 ON m2.group_id = m1.group_id WHERE m1.user_id = ?
     UNION SELECT followee_id FROM follows WHERE follower_id = ? AND pending = 0`
-  const productOut = (r) => ({ ...r, fav: !!r.fav, units: round1(unitsOf(r)) })
+  // cl : mon dernier format pour une bière (my_cl), sinon celui de la fiche
+  const productOut = (r) => {
+    const o = { ...r, cl: r.my_cl ?? r.cl, fav: !!r.fav }
+    return { ...o, units: round1(unitsOf(o)) }
+  }
   const getProduct = (id, userId) =>
     db.prepare(`SELECT ${PRODUCT_COLS} FROM products p LEFT JOIN users u ON u.id = p.created_by WHERE p.id = ?`).get(userId, id)
   const productOf = (req, res) => {
@@ -2801,12 +2844,15 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     )`).get(p.id, p.id)
     const marked = !!db.prepare('SELECT 1 FROM product_tried WHERE product_id = ? AND user_id = ?').get(p.id, req.user.id)
     const mine = db.prepare('SELECT COUNT(*) AS n, MAX(rating) AS best FROM drinks WHERE product_id = ? AND user_id = ?').get(p.id, req.user.id)
+    // (les lignes d'abord, les colonnes coûteuses ensuite : comme le fil)
     const reviews = db.prepare(`
-      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM drinks d
+      SELECT ${LOG_COLS}, u.name AS user_name, u.avatar_v FROM (
+        SELECT id FROM drinks WHERE product_id = ? AND (rating IS NOT NULL OR review IS NOT NULL OR photo_key IS NOT NULL)
+          AND user_id IN (${FRIENDS})
+        ORDER BY at DESC, id DESC LIMIT 200
+      ) page JOIN drinks d ON d.id = page.id
       JOIN users u ON u.id = d.user_id LEFT JOIN products p ON p.id = d.product_id
-      WHERE d.product_id = ? AND (d.rating IS NOT NULL OR d.review IS NOT NULL OR d.photo_key IS NOT NULL)
-        AND d.user_id IN (${FRIENDS})
-      ORDER BY d.at DESC, d.id DESC LIMIT 200
+      ORDER BY d.at DESC, d.id DESC
     `).all(p.id, req.user.id, req.user.id, req.user.id)
     // Mes potes qui l'ont bue : combien de fois, leur note moyenne
     const people = db.prepare(`
@@ -2827,12 +2873,15 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     `).all(req.user.id, p.cat, p.id)
     const myLast = db.prepare('SELECT rating FROM drinks WHERE product_id = ? AND user_id = ? AND rating IS NOT NULL ORDER BY at DESC LIMIT 1').get(p.id, req.user.id)
     // Où on la boit le plus (seulement les lieux que je peux voir)
+    // (regroupé d'abord, puis la visibilité et le nom, une fois par lieu et pas par verre)
     const places = db.prepare(`
-      SELECT d.place_id AS id, place_label(d.place_id) AS name, pl.private, pl.home_of IS NOT NULL AS home, pl.photo_key,
-        COUNT(*) AS count, COUNT(DISTINCT d.user_id) AS drinkers, ROUND(AVG(d.rating), 1) AS rating
-      FROM drinks d JOIN places pl ON pl.id = d.place_id
-      WHERE d.product_id = ? AND place_visible(d.place_id)
-      GROUP BY d.place_id ORDER BY count DESC, MAX(d.at) DESC LIMIT 6
+      SELECT g.id, place_label(g.id) AS name, pl.private, pl.home_of IS NOT NULL AS home, pl.photo_key, g.count, g.drinkers, g.rating
+      FROM (
+        SELECT place_id AS id, COUNT(*) AS count, COUNT(DISTINCT user_id) AS drinkers, ROUND(AVG(rating), 1) AS rating, MAX(at) AS last_at
+        FROM drinks WHERE product_id = ? AND place_id IS NOT NULL GROUP BY place_id
+      ) g JOIN places pl ON pl.id = g.id
+      WHERE place_visible(g.id)
+      ORDER BY g.count DESC, g.last_at DESC LIMIT 6
     `).all(p.id).map((r) => ({ ...r, private: !!r.private, home: !!r.home }))
     res.json({
       ...productOut(p), hist, drinkers, mine: mine.n, marked, tried: marked || mine.n > 0, myRating: myLast?.rating ?? null,

@@ -17,6 +17,7 @@ export const CHANGELOG = [
       'Quelqu’un qui se trompe exprès de code sur ton pseudo ne t’empêche plus de te connecter.',
       'L’activité, La carte et la recherche se chargent plus vite. La recherche démarre à partir de 2 lettres.',
       'Le « + » propose tes boissons et tes lieux tout de suite, sans attendre le réseau.',
+      'Les profils, leurs stats et les pages des boissons s’ouvrent plus vite, et l’activité n’attend plus derrière le reste au démarrage.',
     ],
   },
   {

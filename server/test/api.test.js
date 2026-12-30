@@ -1054,6 +1054,20 @@ test('infos : n’importe qui complète un champ vide, seul l’auteur change un
   assert.equal((await s.call('PUT', `/products/${p.id}/info`, { token: a.token, body: { origin: 'Wallonie', maker: null } })).body.maker, null)
 })
 
+test('stats et analyses d’un profil gardées en mémoire, mais à jour dès qu’une conso change', async () => {
+  const a = await s.register('Alice')
+  const b = await s.register('Bob')
+  await s.drink(a.token, '2026-11-02')
+  const count = async () => (await s.call('GET', `/users/${a.id}/insights`, { token: b.token })).body.calendar.reduce((n, d) => n + d.count, 0)
+  const badges = async () => (await s.call('GET', `/users/${a.id}/stats`, { token: b.token })).body.badges.filter((x) => x.got).length
+  assert.equal(await count(), 1)
+  const before = await badges()
+  assert.equal(await count(), 1) // (servi depuis la mémoire)
+  for (let i = 0; i < 5; i++) await s.drink(a.token, '2026-11-02', { name: `Bière ${i}` })
+  assert.equal(await count(), 6)
+  assert.ok((await badges()) > before)
+})
+
 test('recherche : personnes (même hors bande, sans accents) et boissons (nom ou producteur)', async () => {
   const a = await s.register('Alice')
   await s.register('Élodie')

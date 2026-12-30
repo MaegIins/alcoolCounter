@@ -22,10 +22,15 @@ export function cachedGet(userId, path, apply) {
   return fetchInto(userId, path).then(apply).catch(() => {})
 }
 
-/** À l'ouverture de l'appli, au calme : le premier « + » n'aura pas à attendre */
-export const LOG_PATHS = ['/products', '/drinks/favorites', '/drinks/places']
+/**
+ * Après l'ouverture de l'appli, une fois l'écran affiché : le premier « + » n'aura pas à attendre. Pas tout de suite :
+ * le serveur traite une requête à la fois, la carte passerait devant l'activité qu'on attend. Puis une à une.
+ */
+export const LOG_PATHS = ['/drinks/favorites', '/drinks/places', '/products']
 export function prefetchLog(userId) {
-  const run = () => LOG_PATHS.forEach((p) => fetchInto(userId, p).catch(() => {}))
-  if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 3000 })
-  else setTimeout(run, 1500)
+  const run = async () => {
+    for (const p of LOG_PATHS) await fetchInto(userId, p).catch(() => {})
+  }
+  const idle = () => ('requestIdleCallback' in window ? requestIdleCallback(run, { timeout: 5000 }) : run())
+  setTimeout(idle, 4000)
 }
