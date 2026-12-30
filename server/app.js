@@ -200,6 +200,10 @@ const DUMMY_HASH = hashPin('0000')
  */
 export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now, distDir, admins = [], tz = 'Europe/Paris', trustProxy = false, sessionDays = 90, push = null } = {}) {
   const db = new DatabaseSync(dbPath)
+  // Écritures annulées (ROLLBACK) : total_changes ne redescend pas, on oublie donc à la main les calculs gardés en
+  // mémoire (untilWrite), qui ont pu voir des données jamais enregistrées
+  let cacheEpoch = 0
+  const rollback = () => { db.exec('ROLLBACK'); cacheEpoch++ }
   const hasTable = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)
   const hadGroups = hasTable('groups')
   const hadProducts = hasTable('products')
@@ -470,7 +474,6 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   addCols('products', [['photo', 'TEXT'], ['photo_key', 'TEXT'], ['maker', 'TEXT'], ['origin', 'TEXT'], ['style', 'TEXT'], ['description', 'TEXT']])
   db.exec(`
     CREATE INDEX IF NOT EXISTS drinks_at ON drinks(at);
-    CREATE INDEX IF NOT EXISTS drinks_product ON drinks(product_id);
     CREATE UNIQUE INDEX IF NOT EXISTS drinks_photo_key ON drinks(photo_key);
     CREATE UNIQUE INDEX IF NOT EXISTS products_photo_key ON products(photo_key);
     -- Top 4 de chacun (4 places, un produit de la carte par place)
@@ -710,6 +713,8 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     CREATE INDEX IF NOT EXISTS drinks_product_user_at ON drinks(product_id, user_id, at, id);
     CREATE INDEX IF NOT EXISTS drinks_product_rating ON drinks(product_id, rating);
     CREATE INDEX IF NOT EXISTS product_favs_product ON product_favs(product_id);
+    -- remplacé par les deux ci-dessus (qui commencent aussi par product_id)
+    DROP INDEX IF EXISTS drinks_product;
   `)
   // (index drinks_product_user_at imposé : celui des consos d'une personne lui ferait relire tous ses verres)
   const lastCl = db.prepare('SELECT cl FROM drinks INDEXED BY drinks_product_user_at WHERE product_id = ? AND user_id = ? ORDER BY at DESC, id DESC LIMIT 1')
@@ -928,7 +933,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
     let ver = null
     let memo = new Map()
     return (...args) => {
-      const v = `${changesStmt.get().n}|${todayDay()}`
+      const v = `${changesStmt.get().n}|${cacheEpoch}|${todayDay()}`
       if (v !== ver) { ver = v; memo = new Map() }
       const k = args.filter((a) => typeof a !== 'function').join('|')
       if (!memo.has(k)) memo.set(k, fn(...args))
@@ -1213,7 +1218,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       db.prepare('DELETE FROM users WHERE id = ?').run(id)
       db.exec('COMMIT')
     } catch (e) {
-      db.exec('ROLLBACK')
+      rollback()
       throw e
     }
   }
@@ -1336,7 +1341,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       for (const [col, v] of Object.entries(sets)) db.prepare(`UPDATE groups SET ${col} = ? WHERE id = ?`).run(v, g.id)
       db.exec('COMMIT')
     } catch (e) {
-      db.exec('ROLLBACK')
+      rollback()
       throw e
     }
     res.json(managedOut(g.id))
@@ -2276,7 +2281,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       const { home_of, ...place } = placesOf(req, { id })[0]
       res.json(place)
     } catch (e) {
-      db.exec('ROLLBACK')
+      rollback()
       throw e
     }
   })
@@ -2308,7 +2313,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       db.exec('COMMIT')
       return out
     } catch (e) {
-      db.exec('ROLLBACK')
+      rollback()
       throw e
     }
   }
@@ -2401,11 +2406,11 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   app.get('/api/drinks/favorites', auth, (req, res) => {
     res.json(db.prepare(`
       -- Une ligne par boisson ; ses colonnes sont celles du verre le plus récent (avec MAX, SQLite prend la ligne du max ;
-      -- at * 1e6 + id : à la même milliseconde, le dernier noté)
+      -- clé « at puis id » en texte de largeur fixe : à la même milliseconde, le dernier noté)
       SELECT COALESCE(p.name, r.name) AS name, COALESCE(p.cat, r.cat) AS cat, r.cl, COALESCE(p.abv, r.abv) AS abv, r.caffeine,
         r.product_id, p.photo_key AS product_photo_key, r.count
       FROM (
-        SELECT d.name, d.cat, d.cl, d.abv, d.caffeine, d.product_id, MAX(d.at * 1000000 + d.id) AS at, COUNT(*) AS count FROM drinks d WHERE d.user_id = ?
+        SELECT d.name, d.cat, d.cl, d.abv, d.caffeine, d.product_id, MAX(printf('%016d%016d', d.at, d.id)) AS at, COUNT(*) AS count FROM drinks d WHERE d.user_id = ?
         GROUP BY COALESCE('p' || d.product_id, 'n' || lower(d.name) || '|' || d.cat || '|' || d.abv)
       ) r LEFT JOIN products p ON p.id = r.product_id
       ORDER BY r.count DESC, r.at DESC LIMIT 12
@@ -2416,7 +2421,9 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // s'affichent tous deux « 15,6 »), avant la date donnée (= soirée en cours exclue)
   // Calculé entre les membres de la bande seulement. Journée où personne n'a bu d'alcool : la caféine départage.
   const insightsCache = untilWrite((_key, make) => make())
-  const winsMap = untilWrite((before, groupId) => {
+  // (date invalide ramenée à une seule valeur avant la mémoire : pas une entrée par valeur bidon)
+  const winsMap = (before, groupId) => winsMemo(isDay(before) ? before : '9999-12-31', groupId)
+  const winsMemo = untilWrite((before, groupId) => {
     const rows = db.prepare(`
       WITH totals AS (
         SELECT user_id, day, ROUND(SUM(${UNITS()}), 1) AS t, SUM(caffeine) AS c FROM drinks
@@ -2427,7 +2434,7 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
       SELECT t.user_id, COUNT(*) AS wins FROM totals t JOIN best b ON b.day = t.day
         AND CASE WHEN b.m > 0 THEN t.t = b.m ELSE t.c = b.mc END
       GROUP BY t.user_id
-    `).all(isDay(before) ? before : '9999-12-31', groupId)
+    `).all(before, groupId)
     return Object.fromEntries(rows.map((w) => [w.user_id, w.wins]))
   })
   // Première fois avec les notifs de succès : ceux déjà obtenus sont enregistrés sans notifier

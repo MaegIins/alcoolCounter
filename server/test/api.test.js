@@ -154,6 +154,16 @@ describe('consos', () => {
     const fav = (await s.call('GET', '/drinks/favorites', { token })).body
     assert.deepEqual(fav.map((f) => [f.name, f.cl, f.count]), [['Coca', 25, 3]])
   })
+
+  test('boissons habituelles : le dernier verre est le plus récent, quel que soit son numéro', async () => {
+    const { token, id } = await s.register('Bob')
+    const add = (rowId, at, cl) => s.db.prepare("INSERT INTO drinks (id, user_id, day, at, name, cat, cl, abv) VALUES (?, ?, '2026-11-02', ?, 'Coca', 'soft', ?, 0)").run(rowId, id, at, cl)
+    const t = Date.parse('2026-11-02T20:00:00+01:00')
+    add(1_500_000, t, 33) // plus ancien d'une milliseconde, mais numéro bien plus grand
+    add(10, t + 1, 25)
+    const fav = (await s.call('GET', '/drinks/favorites', { token })).body
+    assert.deepEqual(fav.map((f) => [f.name, f.cl, f.count]), [['Coca', 25, 2]])
+  })
 })
 
 describe('résumé de soirée', () => {

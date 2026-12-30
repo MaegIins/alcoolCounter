@@ -13,7 +13,7 @@ import EntryForm from './components/EntryForm.vue'
 import Leaderboard from './components/Leaderboard.vue'
 import Stats from './components/Stats.vue'
 import LogSheet from './components/LogSheet.vue'
-import { prefetchLog } from './logCache.js'
+import { prefetchLog, resetLog } from './logCache.js'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import SoloNudge from './components/SoloNudge.vue'
 import { hasNews, markSeen } from './changelog'
@@ -106,7 +106,10 @@ async function loadGroups() {
 
 // Notifs : compteur suivi tant qu'on est connecté, revu à chaque changement d'écran
 watch(() => me.value?.id, (id) => (id ? startNotifs() : stopNotifs()))
-watch(() => me.value?.id, (id) => id && prefetchLog(id), { immediate: true })
+watch(() => me.value?.id, (id) => {
+  resetLog() // propositions du « + » : rien ne passe d'un compte à l'autre
+  if (id) prefetchLog(id)
+}, { immediate: true })
 watch(() => [ui.view, ui.refresh], () => me.value && ui.view !== 'notifs' && refreshNotifs())
 
 // Modale d'arrivée : juste après l'inscription, une fois

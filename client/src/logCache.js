@@ -6,11 +6,28 @@ import { api } from './api.js'
 
 const store = new Map() // `${userId}:${path}` -> réponse
 const inFlight = new Map() // même requête déjà partie (préchargement pas fini) : on l'attend au lieu d'en refaire une
+// Change à chaque changement de compte (connexion, déconnexion) : une réponse demandée avant n'est pas rangée (elle a pu
+// partir avec le jeton d'un autre compte), un préchargement prévu avant ne part pas
+let session = 0
+let timer = null
+
+/** Compte connecté changé (ou déconnexion) : on oublie tout, et le préchargement en attente est annulé */
+export function resetLog() {
+  session++
+  clearTimeout(timer)
+  timer = null
+  store.clear()
+  inFlight.clear()
+}
 
 function fetchInto(userId, path) {
   const k = `${userId}:${path}`
+  const s = session
   if (!inFlight.has(k)) {
-    inFlight.set(k, api(path).then((r) => (store.set(k, r), r)).finally(() => inFlight.delete(k)))
+    const req = api(path)
+      .then((r) => (s === session && store.set(k, r), r))
+      .finally(() => inFlight.get(k) === req && inFlight.delete(k))
+    inFlight.set(k, req)
   }
   return inFlight.get(k)
 }
@@ -28,9 +45,15 @@ export function cachedGet(userId, path, apply) {
  */
 export const LOG_PATHS = ['/drinks/favorites', '/drinks/places', '/products']
 export function prefetchLog(userId) {
+  const s = session
+  // (déjà chargé entre-temps, par un « + » ouvert avant : pas redemandé)
   const run = async () => {
-    for (const p of LOG_PATHS) await fetchInto(userId, p).catch(() => {})
+    for (const p of LOG_PATHS) {
+      if (s !== session) return
+      if (!store.has(`${userId}:${p}`)) await fetchInto(userId, p).catch(() => {})
+    }
   }
   const idle = () => ('requestIdleCallback' in window ? requestIdleCallback(run, { timeout: 5000 }) : run())
-  setTimeout(idle, 4000)
+  clearTimeout(timer)
+  timer = setTimeout(idle, 4000)
 }
