@@ -1003,6 +1003,20 @@ export function createApp({ dbPath = ':memory:', inviteCode = '', now = Date.now
   // Compression gzip (JS/CSS/JSON ~3× plus légers) : le reverse proxy transmet tel quel ce qui arrive déjà compressé
   app.use(compression())
   if (trustProxy) app.set('trust proxy', trustProxy)
+  // Temps passé par le serveur sur chaque requête de l'API : en-tête Server-Timing (visible dans l'onglet Réseau du
+  // navigateur, « Timing ») et ligne dans les logs au-delà de 200 ms. Pour savoir si une lenteur vient du serveur ou du
+  // réseau, sans rien deviner.
+  app.use('/api', (req, res, next) => {
+    const t0 = performance.now()
+    const writeHead = res.writeHead
+    res.writeHead = function (...args) {
+      const ms = performance.now() - t0
+      if (!res.headersSent) res.setHeader('Server-Timing', `app;dur=${ms.toFixed(1)}`)
+      if (ms > 200) console.warn(`[lent] ${req.method} ${req.originalUrl.split('?')[0]} ${Math.round(ms)} ms`)
+      return writeHead.apply(this, args)
+    }
+    next()
+  })
   // En-têtes de sécurité (HTML et API) + remise à zéro du « viewer » des fonctions SQL à chaque requête
   const CSP = [
     "default-src 'self'",

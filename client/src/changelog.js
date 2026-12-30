@@ -16,6 +16,7 @@ export const CHANGELOG = [
       'Les profils privés que tu ne suis pas restent privés partout : compagnons de verre, habitants d’un logis, paliers et titres.',
       'Quelqu’un qui se trompe exprès de code sur ton pseudo ne t’empêche plus de te connecter.',
       'L’activité, La carte et la recherche se chargent plus vite. La recherche démarre à partir de 2 lettres.',
+      'Le « + » propose tes boissons et tes lieux tout de suite, sans attendre le réseau.',
     ],
   },
   {

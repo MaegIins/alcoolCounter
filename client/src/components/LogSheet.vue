@@ -16,6 +16,7 @@ import Icon from './Icon.vue'
 import DrinkSpec from './DrinkSpec.vue'
 import PhotoSource from './PhotoSource.vue'
 import PlaceEditForm from './PlaceEditForm.vue'
+import { cachedGet } from '../logCache.js'
 
 const props = defineProps({ preset: { type: Object, default: () => ({}) }, me: Object, groups: { type: Array, default: () => [] } })
 const close = closeLog
@@ -34,7 +35,7 @@ const review = ref(edit?.review ?? '')
 const place = ref(edit?.place ?? props.preset.place ?? '') // où on l'a bue (facultatif ; prérempli depuis la page d'un lieu)
 const placePrivate = ref(false) // lieu privé : visible seulement par moi et ma bande (réglable dans La carte › Lieux)
 const places = ref([]) // lieux que je peux voir, déjà triés (les miens récents d'abord), en suggestion
-const loadPlaces = () => api('/drinks/places').then((r) => (places.value = r)).catch(() => {})
+const loadPlaces = () => cachedGet(props.me.id, '/drinks/places', (r) => (places.value = r))
 loadPlaces()
 // « Créer » sous « Où ? » : le formulaire complet d'un nouveau lieu (adresse, position, photo…), le nom reprend
 // ce qui est tapé ; une fois créé, il est choisi pour cette conso
@@ -73,9 +74,9 @@ async function loadPick() {
   searchInput.value?.focus({ preventScroll: true })
   if (pickLoaded) return
   pickLoaded = true
-  const [p, h] = await Promise.all([api('/products').catch(() => []), api('/drinks/favorites').catch(() => [])])
-  products.value = p
-  history.value = h
+  // (dernières propositions connues tout de suite, mises à jour quand le serveur répond)
+  cachedGet(props.me.id, '/products', (r) => (products.value = r))
+  cachedGet(props.me.id, '/drinks/favorites', (r) => (history.value = r))
 }
 // Corriger une conso : repartir du choix de la boisson (la note, l'avis, la photo… restent)
 function changeDrink() {
